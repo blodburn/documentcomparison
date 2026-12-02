@@ -152,16 +152,12 @@ mod tests {
     #[test]
     fn large_duplicate_and_empty_keys_preserve_nearest_unused_positions() {
         let old: Vec<_> = (0..4_096)
-            .map(|i| if i % 4 == 0 { "" } else { "duplicate" }.to_string())
+            .map(|i| if i & 3 == 0 { "" } else { "duplicate" }.to_string())
             .collect();
         let new = old.clone();
         let matched = pair(&old, &new).unwrap().pairs;
         assert_eq!(matched.len(), 3_072);
-        assert!(
-            matched
-                .iter()
-                .all(|p| p.old == p.new && p.old % 4 != 0)
-        );
+        assert!(matched.iter().all(|p| p.old == p.new && p.old & 3 != 0));
     }
     #[test]
     fn does_not_infer_semantically_similar_but_changed_content() {
