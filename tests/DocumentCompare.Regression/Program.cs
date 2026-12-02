@@ -5706,10 +5706,70 @@ if (NativeCodeVersionComparer.IsAvailable)
     Check(largerResult is not null && largerResult.Count==96 &&
         largerResult.Select((m,i)=>m.Base==i&&m.Other==i&&m.Score==1.0).All(x=>x),
         "Rust raw matcher must own 96 distinct generic blocks");
+    // The original C# heap retries a consumed B above one million pairs.
+    // Only the first two rows overlap; other single-token rows match exactly.
+    var greedyLargeOld=Enumerable.Range(0,1001)
+        .Select(i=>$"unique_{i:D4}").ToArray();
+    greedyLargeOld[0]="alpha beta";
+    greedyLargeOld[1]="alpha beta";
+    var greedyLargeNew=greedyLargeOld.ToArray();
+    greedyLargeNew[1]="alpha gamma";
+    var greedyLarge=NativeCodeVersionComparer.MatchGenericDocumentRaw(
+        greedyLargeOld,greedyLargeNew);
+    Check(greedyLarge is not null && greedyLarge.Count==1001 &&
+        greedyLarge.Select((m,i)=>m.Base==i && m.Other==i &&
+            m.Mode=="same" && m.Score==(i==1?.5:1.0)).All(x=>x),
+        "Rust large generic matching must retry an occupied counterpart");
+    var greedySmall=NativeCodeVersionComparer.MatchGenericDocumentRaw(
+        greedyLargeOld.Take(2).ToArray(),greedyLargeNew.Take(2).ToArray());
+    Check(greedySmall is not null && greedySmall.Count==1 &&
+        greedySmall[0].Base==0 && greedySmall[0].Other==0,
+        "Rust must preserve the historical small C# greedy rule");
+
+    // Verify >1024 asymmetric input against the actual managed oracle
+    // and production dispatch, including the native adoption counter.
+    var asymmetricOld=Enumerable.Range(0,1025)
+        .Select(i=>$"unique_{i:D4}").ToArray();
+    var asymmetricNew=new[]{asymmetricOld[500]};
+    var asymmetricType=typeof(NativeComparisonEngine);
+    var asymmetricUnit=asymmetricType.GetNestedType(
+        "NativeUnit",BindingFlags.NonPublic)!;
+    var asymmetricFactory=asymmetricUnit.GetMethod(
+        "Create",BindingFlags.Public|BindingFlags.Static)!;
+    var asymmetricListType=typeof(List<>).MakeGenericType(asymmetricUnit);
+    object MakeAsymmetricUnits(string[] bodies)
+    {
+        var list=(System.Collections.IList)Activator.CreateInstance(asymmetricListType)!;
+        for(var i=0;i<bodies.Length;i++)
+            list.Add(asymmetricFactory.Invoke(null,new object?[]{
+                i,"","","",bodies[i],"","block",null})!);
+        return list;
+    }
+    var asymmetricArgs=new[]{MakeAsymmetricUnits(asymmetricOld),
+        MakeAsymmetricUnits(asymmetricNew),(object)CancellationToken.None};
+    var asymmetricOracle=asymmetricType.GetMethod("MatchGenericUnitsCSharp",
+        BindingFlags.NonPublic|BindingFlags.Static)!;
+    (int Base,int Other,double Score,string Mode)[] ReadGenericPairs(object result)=>
+        ((System.Collections.IEnumerable)result).Cast<object>().Select(x=>(
+            (int)x.GetType().GetProperty("Base")!.GetValue(x)!,
+            (int)x.GetType().GetProperty("Other")!.GetValue(x)!,
+            (double)x.GetType().GetProperty("Score")!.GetValue(x)!,
+            (string)x.GetType().GetProperty("Mode")!.GetValue(x)!)).ToArray();
+    var asymmetricExpected=ReadGenericPairs(asymmetricOracle.Invoke(null,asymmetricArgs)!);
+    var asymmetricBefore=(long)nativeCounter.GetValue(null)!;
+    var asymmetricActual=ReadGenericPairs(routeGeneric.Invoke(null,asymmetricArgs)!);
+    Check(asymmetricExpected.SequenceEqual(new[]{(500,0,1.0,"same")}) &&
+        asymmetricActual.SequenceEqual(asymmetricExpected) &&
+        (long)nativeCounter.GetValue(null)! == asymmetricBefore+1,
+        "Rust asymmetric generic dispatch must match the original C# engine");
+
+    var excessiveOld=Enumerable.Repeat("unchanged",1600).ToArray();
+    var excessiveNew=excessiveOld.ToArray();
+    excessiveNew[1]="changed";
     Check(NativeCodeVersionComparer.MatchGenericDocumentRaw(
-        Enumerable.Range(0,1025).Select(i=>i.ToString()).ToArray(),
-        new[]{"one"}) is null,
-        "oversize Rust generic input must fail safe");
+        excessiveOld,excessiveNew) is null,
+        "changed generic documents above the native pair budget must fail safe");
+    Console.WriteLine("PASS RUST LARGE GENERIC RETRY AND ASYMMETRIC CSHARP PARITY");
     Console.WriteLine($"PASS RUST RAW GENERIC UNIT SIMILARITY CSHARP PARITY {tested}/{tested}");
 }
 

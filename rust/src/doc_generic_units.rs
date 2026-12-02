@@ -8,6 +8,9 @@ use std::cmp::Ordering;
 const MAX_COUNT: usize = 256;
 // Raw-text scoring is budgeted separately and can accept larger documents.
 const MAX_RAW_COUNT: usize = 1024;
+// Bound dense candidate storage for non-identical large documents.
+const MAX_RAW_PAIRS: usize = 2_000_000;
+const MANAGED_FULL_SORT_PAIRS: usize = 1_000_000;
 // Exact, position-preserving large documents do not need a similarity matrix.
 const MAX_RAW_EXACT_COUNT: usize = 4096;
 // Bound pairwise LCS work for raw blocks before building the similarity matrix.
@@ -49,6 +52,10 @@ pub fn select(input: &Input) -> Result {
     // breaks all exact rank ties. C# usedA.Add is intentionally evaluated
     // before usedB.Add, so failed B ownership also consumes the old index.
     candidates.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(Ordering::Equal));
+    // The managed large-document heap retries a row when its best B is
+    // already occupied. Global rank order gives the same result, provided
+    // we consume A only after a successful match in that large path.
+    let retry_occupied_b = na.saturating_mul(nb) > MANAGED_FULL_SORT_PAIRS;
     let mut used_a = vec![false; na];
     let mut used_b = vec![false; nb];
     let mut matches = Vec::new();
@@ -56,10 +63,13 @@ pub fn select(input: &Input) -> Result {
         if used_a[i] {
             continue;
         }
-        used_a[i] = true;
+        if !retry_occupied_b {
+            used_a[i] = true;
+        }
         if used_b[j] {
             continue;
         }
+        used_a[i] = true;
         used_b[j] = true;
         matches.push(Matched {
             base: i,
@@ -103,10 +113,7 @@ pub fn match_raw(v: &RawInput) -> Option<Result> {
     // Each identical diagonal pair has rank 1.015, strictly greater than
     // any off-diagonal candidate (including duplicate bodies). This is
     // exactly the C# greedy selection without quadratic pair scoring.
-    if v.old.len() > MAX_RAW_COUNT || v.new.len() > MAX_RAW_COUNT {
-        if v.old != v.new {
-            return None;
-        }
+    if (v.old.len() > MAX_RAW_COUNT || v.new.len() > MAX_RAW_COUNT) && v.old == v.new {
         return Some(Result {
             matches: (0..v.old.len())
                 .map(|i| Matched {
@@ -117,6 +124,9 @@ pub fn match_raw(v: &RawInput) -> Option<Result> {
                 })
                 .collect(),
         });
+    }
+    if v.old.len().saturating_mul(v.new.len()) > MAX_RAW_PAIRS {
+        return None;
     }
     use crate::doc_normalize::{Input as NormalInput, convert};
     use regex::Regex;
@@ -294,7 +304,7 @@ mod tests {
         );
     }
     #[test]
-    fn large_changed_documents_still_reject_unsupported_semantic_matrix() {
+    fn large_changed_documents_use_native_semantic_matrix() {
         let old: Vec<_> = (0..1300).map(|i| format!("clause_{i:04}")).collect();
         let mut new = old.clone();
         new[700].push_str(" changed");
@@ -302,6 +312,42 @@ mod tests {
             old: old.clone(),
             new: new.clone(),
         }));
+        let result = match_raw(&RawInput { old, new }).unwrap();
+        assert_eq!(result.matches.len(), 1300);
+        assert_eq!(result.matches[700].base, 700);
+        assert_eq!(result.matches[700].other, 700);
+        assert_eq!(result.matches[700].score, 2.0 / 3.0);
+    }
+    #[test]
+    fn large_greedy_retries_occupied_counterpart() {
+        let mut old = (0..1001)
+            .map(|i| format!("unique_{i:04}"))
+            .collect::<Vec<_>>();
+        old[0] = "alpha beta".into();
+        old[1] = "alpha beta".into();
+        let mut new = old.clone();
+        new[1] = "alpha gamma".into();
+        let result = match_raw(&RawInput { old, new }).unwrap();
+        assert_eq!(result.matches.len(), 1001);
+        assert_eq!(result.matches[1].base, 1);
+        assert_eq!(result.matches[1].other, 1);
+        assert_eq!(result.matches[1].score, 0.5);
+    }
+    #[test]
+    fn small_greedy_preserves_consumed_old_index_rule() {
+        let result = match_raw(&RawInput {
+            old: vec!["alpha beta".into(), "alpha beta".into()],
+            new: vec!["alpha beta".into(), "alpha gamma".into()],
+        })
+        .unwrap();
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].base, 0);
+    }
+    #[test]
+    fn large_changed_documents_above_pair_budget_remain_unsupported() {
+        let old = vec!["unchanged".into(); 1600];
+        let mut new = old.clone();
+        new[1] = "changed".into();
         assert!(match_raw(&RawInput { old, new }).is_none());
     }
     #[test]
