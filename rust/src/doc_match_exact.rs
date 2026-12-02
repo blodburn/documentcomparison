@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
-const MAX_PARTS: usize = 1_024;
+const MAX_PARTS: usize = 4_096;
 const MAX_KEY_LENGTH: usize = 16_384;
 const MAX_TOTAL_CHARS: usize = 2_097_152;
 
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn rejects_unbounded_input() {
-        let oversized = vec!["x".to_string(); 1_025];
+        let oversized = vec!["x".to_string(); 4_097];
         assert!(pair(&oversized, &[]).is_err());
     }
 
@@ -137,16 +137,30 @@ mod tests {
         assert_eq!(matched[4], Pair { old: 4, new: 3 });
     }
     #[test]
-    fn one_thousand_twenty_four_reordered_keys_are_exact() {
-        let old: Vec<_> = (0..1_024).map(|i| format!("clause{i:04}")).collect();
+    fn four_thousand_ninety_six_reordered_keys_are_exact() {
+        let old: Vec<_> = (0..4_096).map(|i| format!("clause{i:04}")).collect();
         let new: Vec<_> = old.iter().cloned().rev().collect();
         let matched = pair(&old, &new).unwrap().pairs;
-        assert_eq!(matched.len(), 1_024);
+        assert_eq!(matched.len(), 4_096);
         assert!(
             matched
                 .iter()
                 .enumerate()
-                .all(|(i, pair)| pair.old == i && pair.new == 1_023 - i)
+                .all(|(i, pair)| pair.old == i && pair.new == 4_095 - i)
+        );
+    }
+    #[test]
+    fn large_duplicate_and_empty_keys_preserve_nearest_unused_positions() {
+        let old: Vec<_> = (0..4_096)
+            .map(|i| if i % 4 == 0 { "" } else { "duplicate" }.to_string())
+            .collect();
+        let new = old.clone();
+        let matched = pair(&old, &new).unwrap().pairs;
+        assert_eq!(matched.len(), 3_072);
+        assert!(
+            matched
+                .iter()
+                .all(|p| p.old == p.new && p.old % 4 != 0)
         );
     }
     #[test]
