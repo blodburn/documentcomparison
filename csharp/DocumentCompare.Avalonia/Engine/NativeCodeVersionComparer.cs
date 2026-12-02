@@ -801,12 +801,12 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(newKeys);
         var exports = Native.Value;
         if (exports?.ExactDocumentParts is null ||
-            oldKeys.Count > 256 || newKeys.Count > 256 ||
+            oldKeys.Count > 4096 || newKeys.Count > 4096 ||
             oldKeys.Any(x => x is null || x.Length > 16384) ||
             newKeys.Any(x => x is null || x.Length > 16384))
             return null;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { oldKeys, newKeys });
-        if (bytes.Length > 512 * 1024) return null;
+        if (bytes.Length > 2 * 1024 * 1024) return null;
         var status = exports.ExactDocumentParts(bytes, (nuint)bytes.Length, out var output);
         try
         {
