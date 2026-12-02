@@ -2926,8 +2926,7 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         MatchExactPartKeys(IReadOnlyList<string> oldKeys, IReadOnlyList<string> newKeys)
     {
 
-        if (oldKeys.Count > 256 || newKeys.Count > 256)
-            return MatchExactPartKeysCSharp(oldKeys, newKeys);
+        // Native interop owns the capacity guard. Do not bypass Rust at 256 keys.
         try
         {
             var native = NativeCodeVersionComparer.MatchExactDocumentParts(oldKeys, newKeys);

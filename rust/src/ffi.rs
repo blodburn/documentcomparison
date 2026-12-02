@@ -1002,7 +1002,7 @@ pub unsafe extern "C" fn dc_match_exact_document_part_keys_utf8(
     }
     // SAFETY: guaranteed writable pointer under the contract above.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if length > 512 * 1024 || (length > 0 && input.is_null()) {
+    if length > 2 * 1024 * 1024 || (length > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
