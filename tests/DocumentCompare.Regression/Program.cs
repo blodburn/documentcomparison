@@ -3459,10 +3459,32 @@ if (NativeCodeVersionComparer.IsAvailable)
     Check(M()-initialMatch==handCases.Count && E()==initialMismatch,
         "live exact-stage match counter must cover all direct cases without fallback");
 
-    var tooMany=Enumerable.Repeat("a",257).ToArray();
-    Check(NativeCodeVersionComparer.MatchExactDocumentParts(tooMany,tooMany) is null &&
-          Ref(tooMany,tooMany,liveStage).SequenceEqual(Ref(tooMany,tooMany,reference)),
+    // Verify the production dispatch against the independent C# oracle
+    // beyond the former 256-item bypass and at the new native boundary.
+    var largeExactCases=new[]{
+        (Enumerable.Range(0,320).Select(i=>$"clause{i:D4}").ToArray(),
+         Enumerable.Range(0,320).Reverse().Select(i=>$"clause{i:D4}").ToArray()),
+        (Enumerable.Range(0,4096).Select(i=>i%5==0?"":$"중복{i%97:D3}").ToArray(),
+         Enumerable.Range(0,4096).Reverse().Select(i=>i%7==0?"":$"중복{i%97:D3}").ToArray())
+    };
+    var largeExactBefore=M();
+    foreach(var (before,after) in largeExactCases)
+    {
+        var expected=Ref(before,after,reference);
+        var native=NativeCodeVersionComparer.MatchExactDocumentParts(before,after);
+        Check(native is not null && expected.SequenceEqual(native) &&
+              Ref(before,after,liveStage).SequenceEqual(expected),
+              "large exact-key matching must preserve original C# duplicate/index rules");
+    }
+    Check(M()-largeExactBefore==largeExactCases.Length && E()==initialMismatch,
+          "large exact-key inputs must actually enter Rust");
+    var tooMany=Enumerable.Repeat("a",4097).ToArray();
+    var oneExactKey=new[]{"a"};
+    Check(NativeCodeVersionComparer.MatchExactDocumentParts(tooMany,oneExactKey) is null &&
+          Ref(tooMany,oneExactKey,liveStage).SequenceEqual(
+              Ref(tooMany,oneExactKey,reference)),
           "oversized document item list must retain C# fallback");
+    Console.WriteLine("PASS RUST LARGE EXACT PART MATCHING CSHARP PARITY 2/2");
 
     var baseline=M();
     var oldText="① 개인정보 수집 목적 안내\n② 개인정보 이용 범위 안내\n③ 개인정보 파기 기준 안내";
