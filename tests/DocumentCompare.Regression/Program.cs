@@ -171,6 +171,35 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(GetRustCounter("RawPairRustMatches")>0 &&
         GetRustCounter("RawPairRustUnsupported")==0,
         "production article/part comparison must be Rust-only without C# fallback");
+    // Compare three real documents beyond the old 512-unit row limit.
+    // Long identical first-article bodies must not block index-only placement.
+    const int alignedArticleCount=540;
+    var alignedIds=Enumerable.Range(1,alignedArticleCount).ToArray();
+    var alignedBase=Path.Combine(dir,"rust-row-base.txt");
+    var alignedLeft=Path.Combine(dir,"rust-row-left.txt");
+    var alignedRight=Path.Combine(dir,"rust-row-right.txt");
+    static string AlignArticle(int i) => $"제{i}조(고유 조항 {i:D4})\n" +
+        (i==1 ? new string('문',800) : $"서로 다른 조항 식별 번호 {i:D4}를 사용한다.");
+    static string AlignedSource(IEnumerable<int> ids)=>
+        string.Join("\n",ids.Select(AlignArticle));
+    File.WriteAllText(alignedBase,AlignedSource(alignedIds));
+    File.WriteAllText(alignedLeft,AlignedSource(alignedIds.Take(129)
+        .Append(9101).Concat(alignedIds.Skip(129))));
+    File.WriteAllText(alignedRight,AlignedSource(alignedIds.Take(396)
+        .Append(9102).Concat(alignedIds.Skip(396))));
+    var beforeLargeRows=GetRustCounter("RowAlignmentRustMatches");
+    var largeRows=await eng.CompareAsync(
+        new[]{alignedLeft,alignedBase,alignedRight},1,"legal",true,true);
+    var placedLeft=largeRows.Rows[129].Members;
+    var placedRight=largeRows.Rows[397].Members;
+    Check(largeRows.Rows.Count==alignedArticleCount+2 &&
+        placedLeft[0]?.Number=="9101" && placedLeft[1] is null && placedLeft[2] is null &&
+        placedRight[0] is null && placedRight[1] is null && placedRight[2]?.Number=="9102" &&
+        largeRows.Rows.Where(r=>r.Members[1] is not null)
+            .Select(r=>r.Members[1]!.Number).SequenceEqual(alignedIds.Select(i=>i.ToString())) &&
+        GetRustCounter("RowAlignmentRustMatches")==beforeLargeRows+1,
+        "large unambiguous A/B/C row alignment must preserve baseline order and two insertion gaps");
+    Console.WriteLine("PASS PRODUCTION LARGE RUST A/B/C ROW ALIGNMENT");
     // Export a synthetic already-compared legal article through the same
     // public Excel entry point used by Avalonia. The bodies go beyond the
     // old matching limit; the worksheet must retain right-hand row order.

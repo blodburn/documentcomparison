@@ -682,7 +682,8 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         IReadOnlyList<List<NativeUnit>> docs,int baseIndex,CancellationToken token)
     {
         var counts=docs.Select(d=>d.Count).ToArray();
-        if (docs.Count is < 2 or > 3 || counts.Any(x=>x>512))
+        if (docs.Count is < 2 or > 3 ||
+            counts.Any(x=>x>NativeCodeVersionComparer.MaxAlignedDocumentUnits))
             return BuildRowsCSharp(docs,baseIndex,token);
         var baseline=docs[baseIndex];
         try
@@ -694,25 +695,47 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 if (doc==baseIndex) continue;
                 token.ThrowIfCancellationRequested();
                 var found=MatchUnitSequence(baseline,docs[doc],token);
-                var used=found.Select(x=>x.Other).ToHashSet();
                 matches.AddRange(found.Select(x=>
                     new NativeCodeVersionComparer.DocumentRowMatch(
                         doc,x.Base,x.Other)));
+                var byOther=found.OrderBy(x=>x.Other).ToArray();
+                var next=0;
                 for(var index=0;index<docs[doc].Count;index++)
-                    if (!used.Contains(index))
-                        additions.Add(new(doc,index,
-                            AdditionSlot(index,found,baseline.Count),
-                            docs[doc][index].Index));
+                {
+                    if ((index & 255)==0) token.ThrowIfCancellationRequested();
+                    while (next<byOther.Length && byOther[next].Other<index) next++;
+                    if (next<byOther.Length && byOther[next].Other==index) continue;
+                    // Same gap rule as AdditionSlot, with one linear scan of
+                    // the counterpart indices rather than sorting per insertion.
+                    var prev=next>0 ? byOther[next-1] : null;
+                    var after=next<byOther.Length ? byOther[next] : null;
+                    var slot=prev is not null
+                        ? after is not null && prev.Base<after.Base
+                            ? after.Base : Math.Min(baseline.Count,prev.Base+1)
+                        : after?.Base ?? baseline.Count;
+                    additions.Add(new(doc,index,slot,docs[doc][index].Index));
+                }
             }
-            if (additions.Count>192 || matches.Count>1024)
-                return BuildRowsCSharp(docs,baseIndex,token);
 
-            var rawUnits=docs.Select(doc=>
-                (IReadOnlyList<NativeCodeVersionComparer.RawLineageUnit>)
-                doc.Select(u=>new NativeCodeVersionComparer.RawLineageUnit(
-                    u.Kind,u.Number,u.Title,u.Header,u.Body)).ToArray()).ToArray();
-            var native=NativeCodeVersionComparer.AlignDocumentRawRows(
-                rawUnits,baseIndex,matches,additions);
+            // Merge eligibility matters only when distinct comparison
+            // documents have an insertion in the very same baseline gap.
+            // Send indices only for A/B and unambiguous A/B/C placement.
+            var competingAdditions=docs.Count==3 && additions
+                .GroupBy(a=>a.Slot).Any(g=>g.Any(a=>a.Doc!=g.First().Doc));
+            IReadOnlyList<IReadOnlyList<int?>>? native;
+            if (!competingAdditions)
+                native=NativeCodeVersionComparer.AlignDocumentRows(
+                    counts,baseIndex,matches,additions,Array.Empty<
+                        NativeCodeVersionComparer.DocumentRowMerge>());
+            else
+            {
+                var rawUnits=docs.Select(doc=>
+                    (IReadOnlyList<NativeCodeVersionComparer.RawLineageUnit>)
+                    doc.Select(u=>new NativeCodeVersionComparer.RawLineageUnit(
+                        u.Kind,u.Number,u.Title,u.Header,u.Body)).ToArray()).ToArray();
+                native=NativeCodeVersionComparer.AlignDocumentRawRows(
+                    rawUnits,baseIndex,matches,additions);
+            }
             if (native is null) return BuildRowsCSharp(docs,baseIndex,token);
             var rows=native.Select(indices=>indices.Select((idx,doc)=>
                 idx.HasValue ? docs[doc][idx.Value] : null).ToArray()).ToList();

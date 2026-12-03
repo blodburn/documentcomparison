@@ -2083,6 +2083,9 @@ public static class NativeCodeVersionComparer
         finally{exports.AstFree(ref output);}
     }
 
+    internal const int MaxAlignedDocumentUnits = 8_192;
+    internal const int MaxAlignedDocumentLinks = 2 * MaxAlignedDocumentUnits;
+
     public static IReadOnlyList<IReadOnlyList<int?>>? AlignDocumentRows(
         IReadOnlyList<int> counts,int baseDoc,
         IReadOnlyList<DocumentRowMatch> matched,
@@ -2093,8 +2096,8 @@ public static class NativeCodeVersionComparer
         if (exports?.DocumentRowAlignment is null ||
             counts.Count is < 2 or > 3 ||
             baseDoc<0 || baseDoc>=counts.Count ||
-            counts.Any(c=>c is < 0 or > 512) ||
-            additions.Count>192 || matched.Count>1024 ||
+            counts.Any(c=>c is < 0 or > MaxAlignedDocumentUnits) ||
+            additions.Count>MaxAlignedDocumentLinks || matched.Count>MaxAlignedDocumentLinks ||
             allowedMerge.Count>18432)
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{
