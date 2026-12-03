@@ -153,6 +153,57 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
         GetRustCounter("RawPairRustUnsupported")==beforeLongUnsupported,
         "Rust was bypassed or the long DOCX article deletion was truncated");
     Console.WriteLine("PASS PRODUCTION RUST LONG DOCX BODY CHANGES AND ADD/DELETE");
+    // A real numbered DOCX article beyond the previous 64-part shape
+    // limit. Content IDs are independent of the numbering shown in Word.
+    const int structuralPartCount=80;
+    static string ExactListLine(int number,int contentId)=>
+        $"({number}) 검수 항목 {contentId:D3} 😀 기록 보존 기준을 확인합니다.";
+    static string ExactListDocument(IEnumerable<int> ids) =>
+        P("제1조(정확한 번호 항목)")+P("이모지 😀 안내")+
+        string.Concat(ids.Select((id,index)=>P(ExactListLine(index+1,id))));
+    var exactOldIds=Enumerable.Range(1,structuralPartCount).ToArray();
+    var exactReorderIds=exactOldIds.ToArray();
+    (exactReorderIds[16],exactReorderIds[17])=(exactReorderIds[17],exactReorderIds[16]);
+    var exactInsertedIds=exactOldIds.Take(24).Append(999).Concat(exactOldIds.Skip(24));
+    var structuralPartOld=Path.Combine(dir,"rust-numbered-parts-old.docx");
+    var structuralPartMoved=Path.Combine(dir,"rust-numbered-parts-moved.docx");
+    var structuralPartInserted=Path.Combine(dir,"rust-numbered-parts-inserted.docx");
+    Make(structuralPartOld,ExactListDocument(exactOldIds));
+    Make(structuralPartMoved,ExactListDocument(exactReorderIds));
+    Make(structuralPartInserted,ExactListDocument(exactInsertedIds));
+    var beforeExactStructural=GetRustCounter("RawPairRustMatches");
+    var beforeExactUnsupported=GetRustCounter("RawPairRustUnsupported");
+    var movedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartMoved},0,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var moveMarkers=movedParts.Markers.Where(m=>m.Part=="body").ToArray();
+    Check(movedParts.Members[0]!.Body.Length>2048 && moveMarkers.Length==2 &&
+        moveMarkers.All(m=>m.StructuralNumber) &&
+        moveMarkers.Select(m=>LongEndpointText(movedParts,m,0)).SequenceEqual(new[]{"(17)","(18)"}) &&
+        moveMarkers.Select(m=>LongEndpointText(movedParts,m,1)).SequenceEqual(new[]{"(18)","(17)"}) &&
+        movedParts.DisplayMessages.Count(m=>m.Contains("항/호 순서 이동",StringComparison.Ordinal))==2,
+        "exact reordered DOCX numbered parts became text replacements or moved to invalid coordinates");
+    var insertedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartInserted},0,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var addedNumberedPart=insertedParts.Markers.Single(m=>m.Part=="body"&&!m.StructuralNumber);
+    Check(addedNumberedPart.Action=="추가" &&
+        ReferenceEquals(insertedParts.Markers.First(m=>m.Part=="body"),addedNumberedPart) &&
+        LongEndpointText(insertedParts,addedNumberedPart,0)=="" &&
+        LongEndpointText(insertedParts,addedNumberedPart,1)==ExactListLine(25,999) &&
+        insertedParts.Markers.Count(m=>m.StructuralNumber)==structuralPartCount-24,
+        "exact inserted DOCX numbered part lost its complete text or gap/renumbering");
+    var deletedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartInserted},1,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var removedNumberedPart=deletedParts.Markers.Single(m=>m.Part=="body"&&!m.StructuralNumber);
+    Check(removedNumberedPart.Action=="삭제" &&
+        LongEndpointText(deletedParts,removedNumberedPart,1)==ExactListLine(25,999) &&
+        LongEndpointText(deletedParts,removedNumberedPart,0)=="" &&
+        GetRustCounter("RawPairRustMatches")==beforeExactStructural+3 &&
+        GetRustCounter("RawPairRustUnsupported")==beforeExactUnsupported,
+        "exact removed DOCX numbered part did not stay on the raw Rust path");
+    Console.WriteLine("PASS PRODUCTION RUST EXACT REORDERED AND INSERTED NUMBERED DOCX PARTS");
     var generalBefore=Path.Combine(dir,"rust-general-old.docx");
     var generalAfter=Path.Combine(dir,"rust-general-new.docx");
     Make(generalBefore,P("Basic introductory paragraph")+P("General privacy terms"));

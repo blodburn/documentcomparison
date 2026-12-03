@@ -427,7 +427,7 @@ fn large_exact_reorder(v: &Input) -> Option<doc_unit_lineage::Result> {
 // A pair participates in a reversal iff a greater destination appeared
 // before it or a smaller one appears later. This is exactly the union of
 // pairwise inversions, with two linear scans instead of a dense loop.
-fn inversion_members(pairs: &[(usize, usize)], n: usize) -> Vec<bool> {
+pub(crate) fn inversion_members(pairs: &[(usize, usize)], n: usize) -> Vec<bool> {
     let mut moved = vec![false; n];
     let mut preceding_max = 0;
     for &(old, new) in pairs {

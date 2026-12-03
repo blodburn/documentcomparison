@@ -13,7 +13,10 @@ use crate::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 use unicode_general_category::{GeneralCategory, get_general_category};
 static SENTENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^.!?。！？]+[.!?。！？]").unwrap());
@@ -640,6 +643,220 @@ fn collapsed_wrapper(
         structural: structure,
     })
 }
+// Exact structural review for uniquely identifiable numbered parts. It is
+// deliberately separate from the normal same-shape lexical review: only
+// layout changes with enough verbatim, same-parent survivors enter here.
+fn exact_numbered_layout(
+    old: &Unit,
+    new: &Unit,
+    a: &[doc_parts::Part],
+    b: &[doc_parts::Part],
+) -> Option<Result> {
+    const MAX_EXACT_LAYOUT_PARTS: usize = 128;
+    if a.len().max(b.len()) > MAX_EXACT_LAYOUT_PARTS
+        || a.len().min(b.len()) < 2
+        // ParseParts normalizes line endings; require the GUI/reader's
+        // canonical LF form so the spans still address the actual source.
+        || old.body.contains('\r') || new.body.contains('\r')
+    {
+        return None;
+    }
+    fn unique(parts: &[doc_parts::Part]) -> Option<HashMap<&str, usize>> {
+        let mut map = HashMap::with_capacity(parts.len());
+        let mut normalized = HashSet::with_capacity(parts.len());
+        for (i, p) in parts.iter().enumerate() {
+            let key = norm(&p.core, "lineage");
+            // Require uniqueness in both the verbatim text and the
+            // application's case/spacing-normalized identity.
+            if key.is_empty() || !normalized.insert(key) || map.insert(p.core.as_str(), i).is_some()
+            {
+                return None;
+            }
+        }
+        Some(map)
+    }
+    unique(a)?;
+    let new_keys = unique(b)?;
+    let pairs: Vec<_> = a
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| new_keys.get(p.core.as_str()).map(|&j| (i, j)))
+        .collect();
+    if pairs.len() != a.len().min(b.len())
+        || pairs
+            .iter()
+            .filter(|&&(i, j)| a[i].label != "본문" && b[j].label != "본문")
+            .count()
+            < 2
+    {
+        return None;
+    }
+    let moved = crate::doc_unit_lineage_raw::inversion_members(&pairs, a.len());
+    let reordered = moved.iter().any(|&m| m);
+    if (a.len() == b.len()) != reordered {
+        // Either a genuine exact permutation, or one-sided changes with
+        // monotonic survivors. The combined case has no unique gap anchor.
+        return None;
+    }
+    let old_nodes = doc_parts::hierarchy(&a.iter().map(|p| p.label.clone()).collect::<Vec<_>>())
+        .ok()?
+        .nodes;
+    let new_nodes = doc_parts::hierarchy(&b.iter().map(|p| p.label.clone()).collect::<Vec<_>>())
+        .ok()?
+        .nodes;
+    let mut old_to_new = vec![None; a.len()];
+    let mut new_to_old = vec![None; b.len()];
+    for &(i, j) in &pairs {
+        old_to_new[i] = Some(j);
+        new_to_old[j] = Some(i);
+    }
+    for &(i, j) in &pairs {
+        let (on, nn) = (&old_nodes[i], &new_nodes[j]);
+        if on.level != nn.level
+            || on.family != nn.family
+            || (a[i].label == "본문") != (b[j].label == "본문")
+            || (on.parent < 0) != (nn.parent < 0)
+            || (on.parent >= 0 && old_to_new[on.parent as usize] != Some(nn.parent as usize))
+            || (a[i].label == "본문" && moved[i])
+        {
+            return None;
+        }
+    }
+    // Without a parsed ordinal an unmatched segment may be ordinary prose
+    // or an ambiguous heading, not a proved numbered insertion/deletion.
+    if old_nodes
+        .iter()
+        .zip(&old_to_new)
+        .chain(new_nodes.iter().zip(&new_to_old))
+        .any(|(node, found)| found.is_none() && node.ordinal.is_none())
+    {
+        return None;
+    }
+    fn label_span(src: &[u16], part: &doc_parts::Part) -> Option<(usize, usize)> {
+        let end = part.start + part.label.encode_utf16().count();
+        let actual = src.get(part.start..end)?;
+        actual
+            .iter()
+            .copied()
+            .eq(part.label.encode_utf16())
+            .then_some((part.start, end))
+    }
+    fn summary(parts: &[doc_parts::Part]) -> String {
+        let labels: Vec<_> = parts
+            .iter()
+            .filter(|p| p.label != "본문")
+            .map(|p| p.label.as_str())
+            .collect();
+        if labels.len() <= 5 {
+            labels.join(", ")
+        } else {
+            format!(
+                "{}~{} ({}개)",
+                labels[0],
+                labels[labels.len() - 1],
+                labels.len()
+            )
+        }
+    }
+    // In a monotonic insertion/deletion, the next mapped part determines a
+    // unique gap. A trailing change attaches to the previous mapped end.
+    fn reference_anchor(
+        mapping: &[Option<usize>],
+        parts: &[doc_parts::Part],
+        k: usize,
+    ) -> Option<usize> {
+        if let Some(i) = mapping[k + 1..].iter().find_map(|&v| v) {
+            Some(parts[i].start)
+        } else {
+            mapping[..k]
+                .iter()
+                .rev()
+                .find_map(|&v| v)
+                .map(|i| parts[i].core_end)
+        }
+    }
+
+    let old_src: Vec<_> = old.body.encode_utf16().collect();
+    let new_src: Vec<_> = new.body.encode_utf16().collect();
+    let old_base = old.header.encode_utf16().count() + 1;
+    let new_base = new.header.encode_utf16().count() + 1;
+    let mut markers = Vec::new();
+    let mut structural = vec![format!("항/호 구조 변경: {} → {}", summary(a), summary(b))];
+    for &(i, j) in &pairs {
+        if a[i].label == b[j].label && !moved[i] {
+            continue;
+        }
+        let (s1, e1) = label_span(&old_src, &a[i])?;
+        let (s2, e2) = label_span(&new_src, &b[j])?;
+        markers.push(marker(
+            "struct",
+            &a[i].label,
+            &b[j].label,
+            old_base + s1,
+            old_base + e1,
+            new_base + s2,
+            new_base + e2,
+            "body",
+            (if a.len() < b.len() { j } else { i }) as i32,
+            -2,
+        ));
+        let action = if moved[i] {
+            "순서 이동"
+        } else {
+            "번호 변경"
+        };
+        structural.push(format!("항/호 {action}: {} → {}", a[i].label, b[j].label));
+    }
+    for (j, p) in b
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| new_to_old[*j].is_none())
+    {
+        label_span(&new_src, p)?;
+        let text = String::from_utf16(new_src.get(p.start..p.core_end)?).ok()?;
+        let anchor = reference_anchor(&new_to_old, a, j)?;
+        markers.push(marker(
+            "insert",
+            "",
+            &text,
+            old_base + anchor,
+            old_base + anchor,
+            new_base + p.start,
+            new_base + p.core_end,
+            "body",
+            j as i32,
+            0,
+        ));
+        structural.push(format!("항/호 추가: {}", p.label));
+    }
+    for (i, p) in a
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| old_to_new[*i].is_none())
+    {
+        label_span(&old_src, p)?;
+        let text = String::from_utf16(old_src.get(p.start..p.core_end)?).ok()?;
+        let anchor = reference_anchor(&old_to_new, b, i)?;
+        markers.push(marker(
+            "delete",
+            &text,
+            "",
+            old_base + p.start,
+            old_base + p.core_end,
+            new_base + anchor,
+            new_base + anchor,
+            "body",
+            i as i32,
+            0,
+        ));
+        structural.push(format!("항/호 삭제: {}", p.label));
+    }
+    Some(Result {
+        markers,
+        structural,
+    })
+}
+
 pub fn compare(req: &Input) -> Option<Result> {
     if !validate(req) {
         return None;
@@ -732,6 +949,25 @@ pub fn compare(req: &Input) -> Option<Result> {
     }
     let a = doc_parts::parse_parts(&old.body).ok()?.parts;
     let b = doc_parts::parse_parts(&new.body).ok()?.parts;
+    if legal
+        && old.body != new.body
+        && let Some(layout) = exact_numbered_layout(old, new, &a, &b)
+    {
+        markers.extend(layout.markers);
+        structural.extend(layout.structural);
+        structural.insert(
+            0,
+            if article_moved {
+                "상태: 조 이동+변경".into()
+            } else {
+                "상태: 조 구조변경".into()
+            },
+        );
+        return Some(Result {
+            markers,
+            structural,
+        });
+    }
     if a.len() != b.len() {
         // Different cardinality still uses the legacy-width search for
         // an obsolete wrapper. Do not widen that structural search when
@@ -1216,13 +1452,123 @@ mod tests {
         assert_eq!(result.markers[2].old_text, "Wrapper");
         assert_eq!(result.structural[0], "상태: 조 구조변경");
     }
+    fn assert_marker_spans(result: &Result, old: &Unit, new: &Unit) {
+        let old_src: Vec<_> = format!("{}\n{}", old.header, old.body)
+            .encode_utf16()
+            .collect();
+        let new_src: Vec<_> = format!("{}\n{}", new.header, new.body)
+            .encode_utf16()
+            .collect();
+        for m in &result.markers {
+            assert_eq!(
+                String::from_utf16(&old_src[m.old_start..m.old_end]).unwrap(),
+                m.old_text
+            );
+            assert_eq!(
+                String::from_utf16(&new_src[m.new_start..m.new_end]).unwrap(),
+                m.new_text
+            );
+        }
+    }
+
+    #[test]
+    fn exact_reordered_numbered_parts_keep_unicode_labels_at_source_spans() {
+        let request = Input {
+            old: unit(
+                "8",
+                "전문 😀\n① 개인정보 동의 확인\n② 수수료 청구 기준\n③ 원본 반환 절차",
+            ),
+            revised: unit(
+                "8",
+                "전문 😀\n② 수수료 청구 기준\n① 개인정보 동의 확인\n③ 원본 반환 절차",
+            ),
+            include_punctuation: true,
+        };
+        let result = compare(&request).unwrap();
+        assert_eq!(result.structural[0], "상태: 조 구조변경");
+        assert_eq!(result.markers.len(), 2);
+        assert!(
+            result
+                .markers
+                .iter()
+                .all(|m| m.kind == "struct" && m.old_text == m.new_text)
+        );
+        assert_marker_spans(&result, &request.old, &request.revised);
+    }
+
+    #[test]
+    fn exact_numbered_insertion_and_deletion_mark_the_whole_segment_and_gap() {
+        let before = "전문 😀\n① 개인정보 동의 확인\n② 문서 반환 절차\n③ 보관 기준 검토";
+        let after = "전문 😀\n① 개인정보 동의 확인\n② 외부 감사 기록 😀 보존\n③ 문서 반환 절차\n④ 보관 기준 검토";
+        for (old, revised, kind) in [(before, after, "insert"), (after, before, "delete")] {
+            let request = Input {
+                old: unit("8", old),
+                revised: unit("8", revised),
+                include_punctuation: true,
+            };
+            let result = compare(&request).unwrap();
+            let inserted_or_deleted = result.markers.iter().find(|m| m.kind == kind).unwrap();
+            assert_eq!(
+                if kind == "insert" {
+                    &inserted_or_deleted.new_text
+                } else {
+                    &inserted_or_deleted.old_text
+                },
+                "② 외부 감사 기록 😀 보존"
+            );
+            if kind == "insert" {
+                assert_eq!(
+                    inserted_or_deleted.old_start,
+                    request.old.header.encode_utf16().count()
+                        + 1
+                        + before[..before.find("② 문서").unwrap()]
+                            .encode_utf16()
+                            .count()
+                );
+            } else {
+                assert_eq!(
+                    inserted_or_deleted.new_start,
+                    request.revised.header.encode_utf16().count()
+                        + 1
+                        + before[..before.find("② 문서").unwrap()]
+                            .encode_utf16()
+                            .count()
+                );
+            }
+            assert_eq!(
+                result.markers.iter().filter(|m| m.kind == "struct").count(),
+                2
+            );
+            assert_marker_spans(&result, &request.old, &request.revised);
+        }
+    }
+
     #[test]
     fn unsupported_ambiguous_reordering_is_explicit() {
-        let result = compare(&Input {
-            old: unit("8", "① one\n② two"),
-            revised: unit("8", "② two\n① one"),
-            include_punctuation: true,
-        });
-        assert!(result.is_none());
+        for (old, revised) in [
+            (
+                "① twice\n② twice\n③ unique\n④ stable",
+                "② twice\n③ unique\n① twice\n④ stable",
+            ),
+            (
+                "① Duplicate\n② duplicate\n③ unique\n④ stable",
+                "② duplicate\n③ unique\n① Duplicate\n④ stable",
+            ),
+            (
+                "① Parent A\n1. Child record\n② Parent B",
+                "① Parent A\n② Parent B\n1. Child record",
+            ),
+            (
+                "① first\n② second\n③ third",
+                "② second\n① first\n④ inserted\n③ third",
+            ),
+        ] {
+            let result = compare(&Input {
+                old: unit("8", old),
+                revised: unit("8", revised),
+                include_punctuation: true,
+            });
+            assert!(result.is_none(), "{old} -> {revised}");
+        }
     }
 }
