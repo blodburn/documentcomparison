@@ -2303,8 +2303,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(revised);
         var exports=Native.Value;
         if(exports?.DocumentRawLineage is null ||
-            old.Count>512 || revised.Count>512 ||
-            old.Concat(revised).Any(x=>x.Body.Length>512 ||
+            old.Count>4_096 || revised.Count>4_096 ||
+            old.Concat(revised).Any(x=>x.Body.Length>4_096 ||
                 x.Header.Length>512 || x.Title.Length>256))
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{old,@new=revised},

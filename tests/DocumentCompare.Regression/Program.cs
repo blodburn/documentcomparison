@@ -178,7 +178,9 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     var alignedBase=Path.Combine(dir,"rust-row-base.txt");
     var alignedLeft=Path.Combine(dir,"rust-row-left.txt");
     var alignedRight=Path.Combine(dir,"rust-row-right.txt");
-    static string AlignArticle(int i) => $"제{i}조(고유 조항 {i:D4})\n" +
+    static string AlignTitleKey(int i)=>string.Concat(
+        (char)('a'+(i/676)%26),(char)('a'+(i/26)%26),(char)('a'+i%26));
+    static string AlignArticle(int i) => $"제{i}조(고유 조항 {AlignTitleKey(i)})\n" +
         (i==1 ? new string('문',800) : $"서로 다른 조항 식별 번호 {i:D4}를 사용한다.");
     static string AlignedSource(IEnumerable<int> ids)=>
         string.Join("\n",ids.Select(AlignArticle));
@@ -188,6 +190,9 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     File.WriteAllText(alignedRight,AlignedSource(alignedIds.Take(396)
         .Append(9102).Concat(alignedIds.Skip(396))));
     var beforeLargeRows=GetRustCounter("RowAlignmentRustMatches");
+    var beforeLargeLineage=GetRustCounter("UnitLineageRustMatches");
+    var beforeLargeLineageMismatch=GetRustCounter("UnitLineageRustMismatches");
+    var beforeLargeRowsMismatch=GetRustCounter("RowAlignmentRustMismatches");
     var largeRows=await eng.CompareAsync(
         new[]{alignedLeft,alignedBase,alignedRight},1,"legal",true,true);
     var placedLeft=largeRows.Rows[129].Members;
@@ -197,8 +202,17 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
         placedRight[0] is null && placedRight[1] is null && placedRight[2]?.Number=="9102" &&
         largeRows.Rows.Where(r=>r.Members[1] is not null)
             .Select(r=>r.Members[1]!.Number).SequenceEqual(alignedIds.Select(i=>i.ToString())) &&
-        GetRustCounter("RowAlignmentRustMatches")==beforeLargeRows+1,
-        "large unambiguous A/B/C row alignment must preserve baseline order and two insertion gaps");
+        GetRustCounter("RowAlignmentRustMatches")==beforeLargeRows+1 &&
+        // The C# row oracle invokes article matching a second time in
+        // shadow mode. Assert adoption and no parity errors independently.
+        GetRustCounter("UnitLineageRustMatches")>=beforeLargeLineage+2 &&
+        GetRustCounter("UnitLineageRustMismatches")==beforeLargeLineageMismatch &&
+        GetRustCounter("RowAlignmentRustMismatches")==beforeLargeRowsMismatch,
+        $"large A/B/C Rust alignment mismatch: rows={largeRows.Rows.Count}; " +
+        $"row calls={GetRustCounter("RowAlignmentRustMatches")-beforeLargeRows}; " +
+        $"lineage calls={GetRustCounter("UnitLineageRustMatches")-beforeLargeLineage}; " +
+        $"lineage errors={GetRustCounter("UnitLineageRustMismatches")-beforeLargeLineageMismatch}; " +
+        $"row errors={GetRustCounter("RowAlignmentRustMismatches")-beforeLargeRowsMismatch}");
     Console.WriteLine("PASS PRODUCTION LARGE RUST A/B/C ROW ALIGNMENT");
     // Export a synthetic already-compared legal article through the same
     // public Excel entry point used by Avalonia. The bodies go beyond the

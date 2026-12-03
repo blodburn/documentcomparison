@@ -25,10 +25,21 @@ pub struct Input {
     pub old: Vec<RawUnit>,
     pub new: Vec<RawUnit>,
 }
+const MAX_SPARSE_UNITS: usize = 4_096;
+const MAX_SPARSE_BODY: usize = 4_096;
+const MAX_DENSE_BODY: usize = 512;
+
 fn dense_budget(v: &Input) -> bool {
     let n = v.old.len();
     let m = v.new.len();
-    if n <= 48 && m <= 48 && n.saturating_mul(m) <= 1024 {
+    if n <= 48
+        && m <= 48
+        && n.saturating_mul(m) <= 1024
+        && v.old
+            .iter()
+            .chain(&v.new)
+            .all(|u| u.body.encode_utf16().count() <= MAX_DENSE_BODY)
+    {
         return true;
     }
     // The full Rust feature matrix also handles two-sided legal changes.
@@ -42,15 +53,39 @@ fn dense_budget(v: &Input) -> bool {
             .all(|u| u.title.encode_utf16().count() <= 128 && u.body.encode_utf16().count() <= 128)
 }
 
-pub fn validate(v: &Input) -> bool {
-    v.old.iter().chain(&v.new).all(|u| {
-        u.title.encode_utf16().count() <= 256
-            && u.body.encode_utf16().count() <= 512
-            && u.header.encode_utf16().count() <= 512
-            && u.number.len() <= 120
-            && u.kind.len() <= 32
-    }) && (dense_budget(v) || large_exact_reorder(v).is_some())
+fn within_bounds(v: &Input) -> bool {
+    v.old.len() <= MAX_SPARSE_UNITS
+        && v.new.len() <= MAX_SPARSE_UNITS
+        && v.old.iter().chain(&v.new).all(|u| {
+            u.title.encode_utf16().count() <= 256
+                && u.body.encode_utf16().count() <= MAX_SPARSE_BODY
+                && u.header.encode_utf16().count() <= 512
+                && u.number.len() <= 120
+                && u.kind.len() <= 32
+        })
 }
+
+#[cfg(test)]
+fn validate(v: &Input) -> bool {
+    try_match_raw(v).is_some()
+}
+
+#[cfg(test)]
+fn match_raw(v: &Input) -> doc_unit_lineage::Result {
+    try_match_raw(v).expect("supported raw legal lineage")
+}
+
+pub(crate) fn try_match_raw(v: &Input) -> Option<doc_unit_lineage::Result> {
+    if !within_bounds(v) {
+        return None;
+    }
+    if dense_budget(v) {
+        Some(match_dense(v))
+    } else {
+        large_exact_reorder(v)
+    }
+}
+
 pub(crate) fn convert(s: &str, mode: &str) -> String {
     doc_normalize::convert(&doc_normalize::Input {
         text: s.into(),
@@ -280,7 +315,7 @@ pub(crate) fn low_information(s: &str) -> bool {
 fn large_exact_reorder(v: &Input) -> Option<doc_unit_lineage::Result> {
     let n = v.old.len();
     let m = v.new.len();
-    if n == 0 || m == 0 || n > 512 || m > 512 {
+    if n == 0 || m == 0 {
         return None;
     }
     let mut concept_keys = HashMap::<Vec<String>, String>::new();
@@ -347,6 +382,17 @@ fn large_exact_reorder(v: &Input) -> Option<doc_unit_lineage::Result> {
         if deleted.is_empty() || inserted.is_empty() || deleted.len() > 16 || inserted.len() > 16 {
             return None;
         }
+        // Exact anchors never need body scoring. Keep the existing fuzzy
+        // body-work bound for the uncommon, unmatched two-sided residue.
+        if deleted
+            .iter()
+            .any(|&i| v.old[i].body.encode_utf16().count() > MAX_DENSE_BODY)
+            || inserted
+                .iter()
+                .any(|&j| v.new[j].body.encode_utf16().count() > MAX_DENSE_BODY)
+        {
+            return None;
+        }
         for &i in &deleted {
             for &j in &inserted {
                 let title = title_sim(&v.old[i], &v.new[j]);
@@ -361,15 +407,7 @@ fn large_exact_reorder(v: &Input) -> Option<doc_unit_lineage::Result> {
         }
     }
     matched.sort_unstable_by_key(|pair| pair.0);
-    let mut moved = vec![false; n];
-    for a in 0..matched.len() {
-        for b in a + 1..matched.len() {
-            if matched[a].1 > matched[b].1 {
-                moved[matched[a].0] = true;
-                moved[matched[b].0] = true;
-            }
-        }
-    }
+    let moved = inversion_members(&matched, n);
     let matches = matched
         .into_iter()
         .map(|(i, j)| doc_unit_lineage::Match {
@@ -386,12 +424,25 @@ fn large_exact_reorder(v: &Input) -> Option<doc_unit_lineage::Result> {
     Some(doc_unit_lineage::Result { matches })
 }
 
-pub fn match_raw(v: &Input) -> doc_unit_lineage::Result {
-    if !dense_budget(v) {
-        // FFI validates inputs before entry; unsupported requests fail safely
-        // with status 3 instead of silently producing an incomplete mapping.
-        return large_exact_reorder(v).expect("validated large article permutation");
+// A pair participates in a reversal iff a greater destination appeared
+// before it or a smaller one appears later. This is exactly the union of
+// pairwise inversions, with two linear scans instead of a dense loop.
+fn inversion_members(pairs: &[(usize, usize)], n: usize) -> Vec<bool> {
+    let mut moved = vec![false; n];
+    let mut preceding_max = 0;
+    for &(old, new) in pairs {
+        moved[old] = preceding_max > new;
+        preceding_max = preceding_max.max(new);
     }
+    let mut following_min = usize::MAX;
+    for &(old, new) in pairs.iter().rev() {
+        moved[old] |= following_min < new;
+        following_min = following_min.min(new);
+    }
+    moved
+}
+
+fn match_dense(v: &Input) -> doc_unit_lineage::Result {
     let to_unit = |u: &RawUnit| doc_unit_lineage::Unit {
         article: u.kind == "article",
         number: u.number.clone(),
@@ -476,6 +527,60 @@ mod tests {
             &format!("Topic {label}"),
             &format!("Clause {i} applies"),
         )
+    }
+
+    #[test]
+    fn large_sparse_article_reorder_handles_long_bodies_without_dense_work() {
+        let mut old: Vec<_> = (0..1_100).map(titled).collect();
+        old[25].body = "문".repeat(800);
+        let mut new = old.clone();
+        // A local inversion must flag both involved articles but not the
+        // many unchanged neighbours before/after them.
+        new.swap(512, 1_023);
+        new[25].body.push_str(" revised");
+        let matches = try_match_raw(&Input { old, new }).unwrap().matches;
+        assert_eq!(matches.len(), 1_100);
+        assert_eq!(matches[512].other, 1_023);
+        assert_eq!(matches[1023].other, 512);
+        assert_eq!(matches[25].mode, "same");
+        // All indices crossed by either swapped article take part in an
+        // inversion, not just the two extreme indices.
+        for (i, found) in matches.iter().enumerate() {
+            assert_eq!(
+                found.mode,
+                if (512..=1_023).contains(&i) {
+                    "moved"
+                } else {
+                    "same"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn linear_inversion_marks_agree_with_pairwise_reference() {
+        fn permute(order: &mut [usize], i: usize) {
+            if i == order.len() {
+                let pairs: Vec<_> = order.iter().enumerate().map(|(k, &v)| (2 * k, v)).collect();
+                let mut expected = vec![false; order.len() * 2];
+                for (i, &(a, x)) in pairs.iter().enumerate() {
+                    for &(b, y) in &pairs[i + 1..] {
+                        if x > y {
+                            expected[a] = true;
+                            expected[b] = true;
+                        }
+                    }
+                }
+                assert_eq!(inversion_members(&pairs, expected.len()), expected);
+                return;
+            }
+            for j in i..order.len() {
+                order.swap(i, j);
+                permute(order, i + 1);
+                order.swap(i, j);
+            }
+        }
+        permute(&mut [0, 1, 2, 3, 4, 5], 0);
     }
 
     #[test]

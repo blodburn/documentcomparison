@@ -2295,10 +2295,8 @@ pub unsafe extern "C" fn dc_match_unit_lineage_raw_utf8(
         };
         let req: crate::doc_unit_lineage_raw::Input =
             serde_json::from_slice(data).map_err(|_| 1)?;
-        if !crate::doc_unit_lineage_raw::validate(&req) {
-            return Err(3);
-        }
-        serde_json::to_vec(&crate::doc_unit_lineage_raw::match_raw(&req)).map_err(|_| 4)
+        let result = crate::doc_unit_lineage_raw::try_match_raw(&req).ok_or(3)?;
+        serde_json::to_vec(&result).map_err(|_| 4)
     }));
     match answer {
         Ok(Ok(raw)) => {
