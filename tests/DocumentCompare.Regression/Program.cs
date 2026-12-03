@@ -133,6 +133,59 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(tableResult.Rows.Count==4 &&
         GetRustCounter("TableCellRustMatches")>initialTable,
         "production moved DOCX table rows must execute Rust cell correspondence");
+    // Exercise the actual DOCX reader and Avalonia-facing comparison API
+    // beyond the old 256-cell limit with moves, a replacement, and insertion.
+    const int largeTableRows=360;
+    const int replacedTableRow=80;
+    const int oldFirstMove=17;
+    const int oldSecondMove=197;
+    static string LargeTableRow(int i,bool revised) =>
+        "<w:tr><w:tc>"+P($"키 {i:D4}")+"</w:tc><w:tc>"+
+        P(revised && i==replacedTableRow ? "완전히 수정된 혜택" : $"검토 기준 {i:D4}")+
+        "</w:tc><w:tc>"+P($"문서 근거 {i:D4}")+"</w:tc></w:tr>";
+    static string LargeTableXml(IEnumerable<int> items,bool revised)=>
+        P("Common text before table.") +
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>"+
+        string.Concat(items.Select(i=>LargeTableRow(i,revised)))+"</w:tbl>" +
+        P("Common text after table.");
+    var originalTableIds=Enumerable.Range(0,largeTableRows).ToArray();
+    var editedTableIds=originalTableIds.Append(largeTableRows).ToArray();
+    (editedTableIds[oldFirstMove],editedTableIds[oldSecondMove]) =
+        (editedTableIds[oldSecondMove],editedTableIds[oldFirstMove]);
+    var hugeTableOld=Path.Combine(dir,"rust-large-table-original.docx");
+    var hugeTableNew=Path.Combine(dir,"rust-large-table-revised.docx");
+    Make(hugeTableOld,LargeTableXml(originalTableIds,false));
+    Make(hugeTableNew,LargeTableXml(editedTableIds,true));
+    var largeCellsBefore=GetRustCounter("TableCellRustMatches");
+    var largeCellErrorsBefore=GetRustCounter("TableCellRustMismatches");
+    var largeMovementBefore=GetRustCounter("TableMovementRustMatches");
+    var largeMovementErrorsBefore=GetRustCounter("TableMovementRustMismatches");
+    var largeTableResult=await eng.CompareAsync(new[]{hugeTableOld,hugeTableNew},
+        0,"general",true,true);
+    var tableCellRows=largeTableResult.Rows.Where(r=>r.Members
+        .Any(m=>m?.Kind=="table-cell")).ToArray();
+    var newRowOnly=tableCellRows.Where(r=>r.Members[0] is null).ToArray();
+    var preservedCells=tableCellRows.Where(r=>r.Members[0]?.Kind=="table-cell").ToArray();
+    var movedTableRows=tableCellRows.Where(r=>r.DisplayMessages
+        .Any(m=>m.Contains("표 행 이동",StringComparison.Ordinal))).ToArray();
+    Check(preservedCells.Length==largeTableRows*3 &&
+        preservedCells.All(r=>r.Members[1]?.Kind=="table-cell") &&
+        preservedCells.Count(r=>r.Members[0]!.Body!=r.Members[1]!.Body)==1 &&
+        preservedCells.Single(r=>r.Members[0]!.Body!=r.Members[1]!.Body)
+            .Members[1]?.Body=="완전히 수정된 혜택" &&
+        preservedCells.Single(r=>r.Members[0]!.Body=="키 0017")
+            .Members[1]?.Number=="tbl:0:row:197:col:0" &&
+        newRowOnly.Length==3 && newRowOnly.All(r=>r.Members[1]!.Body.EndsWith("0360")) &&
+        movedTableRows.Length==oldSecondMove-oldFirstMove+1 &&
+        movedTableRows.All(r=>r.Members[0]!.Number.EndsWith(":col:0")) &&
+        GetRustCounter("TableCellRustMatches")>=largeCellsBefore+1 &&
+        GetRustCounter("TableCellRustMismatches")==largeCellErrorsBefore &&
+        GetRustCounter("TableMovementRustMatches")==largeMovementBefore+1 &&
+        GetRustCounter("TableMovementRustMismatches")==largeMovementErrorsBefore,
+        $"large real DOCX table lost structural alignment: paired={preservedCells.Length}, " +
+        $"new={newRowOnly.Length}, moved={movedTableRows.Length}, " +
+        $"native calls={GetRustCounter("TableCellRustMatches")-largeCellsBefore}");
+    Console.WriteLine("PASS PRODUCTION RUST DOCX TABLE ALIGNMENT (1080 CELLS)");
     var wordBefore=Path.Combine(dir,"rust-token-before.docx");
     var wordAfter=Path.Combine(dir,"rust-token-after.docx");
     Make(wordBefore,P("Members shall provide proof of identity and contact information."));

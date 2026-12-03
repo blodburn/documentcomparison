@@ -853,8 +853,8 @@ public sealed class NativeComparisonEngine : IComparisonEngine
             .Where(i=>a[i].TableCell is not null).ToList();
         var newCellIndices=Enumerable.Range(0,b.Count)
             .Where(j=>b[j].TableCell is not null).ToList();
-        if (oldCellIndices.Count>256 || newCellIndices.Count>256 ||
-            a.Count>4096 || b.Count>4096)
+        if (a.Count>NativeCodeVersionComparer.MaxDocumentTableCells ||
+            b.Count>NativeCodeVersionComparer.MaxDocumentTableCells)
             return MatchStructuredUnitsCSharp(a,b,token);
         token.ThrowIfCancellationRequested();
         try

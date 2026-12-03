@@ -1391,6 +1391,8 @@ public static class NativeCodeVersionComparer
     }
 
     private sealed record GenericUnitsWire(List<DocumentGenericUnitMatch> Matches);
+    internal const int MaxDocumentTableCells = 4_096;
+
     /// <summary>
     /// Match DOCX table rows and columns via Rust using original C#
     /// normalized cell keys and structural coordinates.
@@ -1403,7 +1405,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(newCells);
         var exports=Native.Value;
         if (exports?.DocumentTableMatcher is null ||
-            oldCells.Count>256 || newCells.Count>256 ||
+            oldCells.Count>MaxDocumentTableCells ||
+            newCells.Count>MaxDocumentTableCells ||
             oldCells.Any(c=>c.Index<0 || c.Table<0 || c.Row<0 || c.Key is null || c.Key.Length>8192) ||
             newCells.Any(c=>c.Index<0 || c.Table<0 || c.Row<0 || c.Key is null || c.Key.Length>8192))
             return null;
