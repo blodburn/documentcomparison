@@ -720,7 +720,7 @@ public static class NativeCodeVersionComparer
             Marshal.Copy(output.Data, bytes, 0, bytes.Length);
             var parsed = JsonSerializer.Deserialize<DocumentPartsWire>(bytes,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (parsed?.Parts is null || parsed.Parts.Count > 4097)
+            if (parsed?.Parts is null || parsed.Parts.Count > 8193)
                 throw new InvalidDataException("Rust 항·호 구조 분석 결과 개수 오류");
             var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
             var lastStart = 0;
@@ -750,11 +750,11 @@ public static class NativeCodeVersionComparer
     {
         ArgumentNullException.ThrowIfNull(labels);
         var exports = Native.Value;
-        if (exports?.DocumentHierarchy is null || labels.Count > 4096 ||
+        if (exports?.DocumentHierarchy is null || labels.Count > 8193 ||
             labels.Any(l => l is null || l.Length > 128))
             return null;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { labels });
-        if (bytes.Length > 131_072) return null;
+        if (bytes.Length > 262_144) return null;
         var status = exports.DocumentHierarchy(bytes, (nuint)bytes.Length, out var output);
         try
         {

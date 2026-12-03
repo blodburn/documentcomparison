@@ -3529,7 +3529,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<PartNode> BuildPartHierarchy(IReadOnlyList<NativePart> parts)
     {
 
-        if (parts.Count > 4096) return BuildPartHierarchyCSharp(parts);
         try
         {
             var native = NativeCodeVersionComparer.AnalyzeDocumentHierarchy(

@@ -3329,6 +3329,8 @@ if(NativeCodeVersionComparer.IsAvailable)
     }
     hierarchyCases.Add(string.Join("\n",Enumerable.Range(0,320)
         .Select(i=>$"① 항목 {i:D3}")));
+    hierarchyCases.Add("① 상위 항목\n"+string.Join("\n",Enumerable.Range(1,4500)
+        .Select(i=>$"{i}. 하위 항목")));
     foreach(var content in hierarchyCases)
     {
         var parts=parser.Invoke(null,new object[]{content})!;
@@ -3352,11 +3354,13 @@ if(NativeCodeVersionComparer.IsAvailable)
             var parent=(int)t.GetProperty("Parent")!.GetValue(left)!;
             var family=(string)t.GetProperty("Family")!.GetValue(left)!;
             var ordinal=(int?)ordinalMethod.Invoke(null,new object[]{parts,i});
-            Check(idx==right.Index && level==right.Level &&
-                  parent==right.Parent && family==right.Family &&
-                  ordinal==right.Ordinal && left.Equals(live[i]),
-                "Rust hierarchy differs from C#: "+System.Text.Json.JsonSerializer.Serialize(
-                    new{content,structuralCaseLabels,index=i,idx,level,parent,family,ordinal,rust=right}));
+            if(idx!=right.Index || level!=right.Level ||
+               parent!=right.Parent || family!=right.Family ||
+               ordinal!=right.Ordinal || !left.Equals(live[i]))
+                throw new InvalidOperationException("Rust hierarchy differs from C#: "+
+                    System.Text.Json.JsonSerializer.Serialize(
+                        new{index=i,idx,level,parent,family,ordinal,rust=right,
+                            label=structuralCaseLabels[i]}));
         }
     }
     Check((long)matchProperty.GetValue(null)!-startingMatches==hierarchyCases.Count &&

@@ -399,6 +399,16 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
 mod tests {
     use super::*;
     #[test]
+    fn hierarchy_keeps_parent_links_past_the_old_limit() {
+        let mut labels = vec!["본문".to_string(), "①".to_string()];
+        labels.extend((1..=4500).map(|i| format!("{i}.")));
+        let result = hierarchy(&labels).unwrap();
+        let node = &result.nodes[4501];
+        assert_eq!((node.index, node.level, node.parent), (4501, 2, 1));
+        assert_eq!(node.ordinal, Some(4500));
+    }
+
+    #[test]
     fn large_mixed_script_parts_keep_utf16_coordinates() {
         use std::fmt::Write;
         let mut source = String::from("소개😀\r\n");
@@ -567,7 +577,7 @@ fn number_ordinal(label: &str) -> Option<usize> {
 }
 
 pub fn hierarchy(labels: &[String]) -> std::result::Result<HierarchyResult, &'static str> {
-    if labels.len() > 4096 || labels.iter().any(|s| s.encode_utf16().count() > 128) {
+    if labels.len() > MAX_PARTS + 1 || labels.iter().any(|s| s.encode_utf16().count() > 128) {
         return Err("too many labels");
     }
     let mut nodes: Vec<HierarchyNode> = Vec::with_capacity(labels.len());

@@ -954,7 +954,7 @@ pub unsafe extern "C" fn dc_document_part_hierarchy_json_utf8(
     }
     // SAFETY: caller supplies exclusive writable output.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if length > 131_072 || (length > 0 && input.is_null()) {
+    if length > 262_144 || (length > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
