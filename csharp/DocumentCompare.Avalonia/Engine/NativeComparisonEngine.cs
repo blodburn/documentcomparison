@@ -3238,10 +3238,10 @@ public sealed class NativeComparisonEngine : IComparisonEngine
 
     private static List<PartMatch> MatchParts(IReadOnlyList<NativePart> a, IReadOnlyList<NativePart> b)
     {
-        // Rust owns exact reordered bodies (up to 1024 items), and all
-        // other bounded semantic part matches (up to 256 / 16,384 pairs).
-        // Unsupported requests retain the original C# fallback.
-        if (a.Count > 1_024 || b.Count > 1_024 ||
+        // Large exact reorders and one-sided insertions/deletions stay native.
+        // The dense semantic candidate budget is still enforced on the Rust side.
+        if (a.Count > NativeCodeVersionComparer.MaxFullDocumentMatchItems ||
+            b.Count > NativeCodeVersionComparer.MaxFullDocumentMatchItems ||
             a.Sum(p => (long)p.Core.Length) + b.Sum(p => (long)p.Core.Length) > 524_288 ||
             a.Any(p => p.Core.Length > 16_384) ||
             b.Any(p => p.Core.Length > 16_384))
@@ -3996,7 +3996,7 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         var rightNodes = BuildPartHierarchy(rp);
         var byRight = matches.ToDictionary(x => x.New, x => x.Old);
         var matchedLeft = matches.Select(x => x.Old).ToHashSet();
-        var emittedLeft = new HashSet<int>();
+        var nextLeftOnly = 0;
 
         static (int Start, int End, string Text) Slice(string body, NativePart part)
         {
@@ -4028,7 +4028,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 RightStart = rs.Item1,
                 RightEnd = rs.Item2
             });
-            if (li.HasValue) emittedLeft.Add(li.Value);
         }
 
         // Follow the revised/right document order. Deleted left-only rows are inserted just before
@@ -4038,16 +4037,20 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         {
             if (byRight.TryGetValue(r, out var l))
             {
-                foreach (var oldOnly in Enumerable.Range(0, l)
-                    .Where(x => !matchedLeft.Contains(x) && !emittedLeft.Contains(x)))
-                    Add(oldOnly, null);
+                // Each old index is visited once even if matches reorder.
+                // Earlier left-only indices were emitted before the first
+                // matched row whose old index exceeded them.
+                while (nextLeftOnly < l)
+                {
+                    if (!matchedLeft.Contains(nextLeftOnly)) Add(nextLeftOnly, null);
+                    nextLeftOnly++;
+                }
                 Add(l, r);
             }
             else Add(null, r);
         }
-        foreach (var oldOnly in Enumerable.Range(0, lp.Count)
-            .Where(x => !matchedLeft.Contains(x) && !emittedLeft.Contains(x)))
-            Add(oldOnly, null);
+        for (; nextLeftOnly < lp.Count; nextLeftOnly++)
+            if (!matchedLeft.Contains(nextLeftOnly)) Add(nextLeftOnly, null);
 
         return rows;
     }

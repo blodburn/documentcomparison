@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 const MAX_PARTS: usize = 1_024;
+// Match the parser limit of 8192 enumerated items plus the leading body.
+pub(crate) const MAX_FULL_MATCH_PARTS: usize = 8193;
 const MAX_KEY_LENGTH: usize = 16_384;
 const MAX_TOTAL_CHARS: usize = 2_097_152;
 
@@ -29,8 +31,23 @@ pub struct Result {
 }
 
 pub fn pair(old: &[String], new: &[String]) -> std::result::Result<Result, &'static str> {
-    if old.len() > MAX_PARTS
-        || new.len() > MAX_PARTS
+    pair_bounded(old, new, MAX_PARTS)
+}
+
+pub(crate) fn pair_full(
+    old: &[String],
+    new: &[String],
+) -> std::result::Result<Result, &'static str> {
+    pair_bounded(old, new, MAX_FULL_MATCH_PARTS)
+}
+
+fn pair_bounded(
+    old: &[String],
+    new: &[String],
+    limit: usize,
+) -> std::result::Result<Result, &'static str> {
+    if old.len() > limit
+        || new.len() > limit
         || old
             .iter()
             .chain(new.iter())

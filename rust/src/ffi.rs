@@ -1241,8 +1241,8 @@ pub unsafe extern "C" fn dc_select_document_cross_level_parts_utf8(
     }
 }
 
-/// Whole legal-item MatchParts choice pipeline using precomputed canonical
-/// C# structural and similarity feature vectors. Caller must parity check.
+/// Whole legal-item MatchParts choice pipeline using the original part labels
+/// and text. Rust derives structural and similarity features as needed.
 /// # Safety
 /// Input must be readable for length bytes and output must be writable
 /// exclusively until the call returns; free data via dc_free_ast_json_result.
@@ -1268,10 +1268,8 @@ pub unsafe extern "C" fn dc_match_document_parts_full_utf8(
             unsafe { slice::from_raw_parts(input, length) }
         };
         let request: crate::doc_match_full::Input = serde_json::from_slice(bytes).map_err(|_| 1)?;
-        if !crate::doc_match_full::validate(&request) {
-            return Err(3);
-        }
-        serde_json::to_vec(&crate::doc_match_full::checked(&request)).map_err(|_| 4)
+        let result = crate::doc_match_full::try_compare(&request).ok_or(3)?;
+        serde_json::to_vec(&result).map_err(|_| 4)
     }));
     match result {
         Ok(Ok(json)) => {

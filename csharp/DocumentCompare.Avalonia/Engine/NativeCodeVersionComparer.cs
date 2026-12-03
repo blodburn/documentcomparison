@@ -1086,10 +1086,11 @@ public static class NativeCodeVersionComparer
     }
 
     /// <summary>
-    /// Full structural MatchParts selection pipeline. Source-derived
-    /// normalization/semantic similarity remain C# inputs and callers
-    /// must compare the complete result to the canonical C# engine.
+    /// Full structural MatchParts pipeline from the original labels and text.
+    /// Rust derives structural and similarity features when needed.
     /// </summary>
+    internal const int MaxFullDocumentMatchItems = 8_193;
+
     public static IReadOnlyList<FullDocumentMatch>? MatchDocumentPartsFull(
         IReadOnlyList<FullDocumentMatchItem> oldItems,
         IReadOnlyList<FullDocumentMatchItem> newItems)
@@ -1098,7 +1099,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(newItems);
         var exports = Native.Value;
         if (exports?.FullDocumentMatch is null ||
-            oldItems.Count > 1_024 || newItems.Count > 1_024 ||
+            oldItems.Count > MaxFullDocumentMatchItems ||
+            newItems.Count > MaxFullDocumentMatchItems ||
             oldItems.Any(x => x.Label is null || x.Core is null ||
                 x.Label.Length > 128 || x.Core.Length > 16_384) ||
             newItems.Any(x => x.Label is null || x.Core is null ||

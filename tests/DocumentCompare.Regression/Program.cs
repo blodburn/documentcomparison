@@ -171,6 +171,51 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(GetRustCounter("RawPairRustMatches")>0 &&
         GetRustCounter("RawPairRustUnsupported")==0,
         "production article/part comparison must be Rust-only without C# fallback");
+    // Export a synthetic already-compared legal article through the same
+    // public Excel entry point used by Avalonia. The bodies go beyond the
+    // old matching limit; the worksheet must retain right-hand row order.
+    const int largeItemCount=2_200;
+    static string Provision(int i)=>$"({i}) 계약 조항 {i:D5} 😀";
+    var largeIds=Enumerable.Range(1,largeItemCount).ToArray();
+    var largeXlsx=Path.Combine(dir,"rust-large-exact-lineage.xlsx");
+    var exactBefore=GetRustCounter("WholeMatchRustParityMatches");
+    await eng.ExportExcelAsync(new ComparisonResultVm
+    {
+        Names=new() {"Old","New"},
+        ComparedPairs=new() {new() {Left=0,Right=1,Label="A↔B"}},
+        Rows=new()
+        {
+            new()
+            {
+                Id=1,
+                Members=new()
+                {
+                    new() {Kind="article",Header="제1조(검수)",Body=string.Join("\n",
+                        largeIds.Select(Provision))},
+                    new() {Kind="article",Header="제1조(검수)",Body=string.Join("\n",
+                        largeIds.Reverse().Where(i=>i!=117 && i!=2_010).Select(Provision))}
+                }
+            }
+        }
+    },largeXlsx);
+    using(var largeZip=ZipFile.OpenRead(largeXlsx))
+    using(var sheet=largeZip.GetEntry("xl/worksheets/sheet1.xml")!.Open())
+    {
+        XNamespace sx="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var bodyRows=XDocument.Load(sheet).Descendants(sx+"row").Skip(2)
+            .Select(row=>row.Elements(sx+"c").Take(2)
+                .Select(cell=>string.Concat(cell.Descendants(sx+"t").Select(t=>t.Value))).ToArray())
+            .ToArray();
+        var expectedOrder=new[]{117,2_010}.Concat(largeIds.Reverse()
+            .Where(i=>i!=117 && i!=2_010)).Select(Provision);
+        Check(bodyRows.Length==largeItemCount && bodyRows.All(cells=>cells.Length==2) &&
+            bodyRows.Select(cells=>cells[0]).SequenceEqual(expectedOrder) &&
+            bodyRows.Take(2).All(cells=>cells[1].Length==0) &&
+            bodyRows.Skip(2).All(cells=>cells[0]==cells[1]) &&
+            GetRustCounter("WholeMatchRustParityMatches")==exactBefore+1,
+            "large Excel export must preserve exact Rust pairing, deletion placement, and order");
+    }
+    Console.WriteLine("PASS PRODUCTION 2200-PART RUST EXCEL ALIGNMENT");
     Console.WriteLine("PASS PRODUCTION RUST-FIRST ITEM, LINEAGE, TABLE, TOKEN, SCORE, KOREAN DP, SENTENCE AND REVIEW SEGMENTS");
     return;
 }

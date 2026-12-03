@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 
 const MAX_ITEMS: usize = 256;
-const MAX_EXACT_ITEMS: usize = 1_024;
+const MAX_EXACT_ITEMS: usize = doc_match_exact::MAX_FULL_MATCH_PARTS;
+const MAX_ONE_SIDED_ITEMS: usize = 1024;
 const MAX_TOTAL_UTF16_UNITS: usize = 524_288;
 const MAX_PAIRS: usize = 16_384;
 
@@ -578,7 +579,7 @@ fn exact_full(input: &Input) -> Option<Result> {
     if old_keys.iter().chain(&new_keys).any(String::is_empty) {
         return None;
     }
-    let pairs = doc_match_exact::pair(&old_keys, &new_keys).ok()?.pairs;
+    let pairs = doc_match_exact::pair_full(&old_keys, &new_keys).ok()?.pairs;
     if pairs.len() != a.len().min(b.len()) {
         return None;
     }
@@ -594,12 +595,17 @@ fn exact_full(input: &Input) -> Option<Result> {
     })
 }
 
-pub fn checked(input: &Input) -> Result {
-    // FFI validation is performed before selecting the matcher.
-    exact_full(input).unwrap_or_else(|| compare(input))
+#[cfg(test)]
+fn checked(input: &Input) -> Result {
+    try_compare(input).expect("supported document match request")
 }
 
-pub fn validate(input: &Input) -> bool {
+#[cfg(test)]
+fn validate(input: &Input) -> bool {
+    try_compare(input).is_some()
+}
+
+pub(crate) fn try_compare(input: &Input) -> Option<Result> {
     let (na, nb) = (input.old.len(), input.new.len());
     if na > MAX_EXACT_ITEMS
         || nb > MAX_EXACT_ITEMS
@@ -614,13 +620,16 @@ pub fn validate(input: &Input) -> bool {
             p.label.encode_utf16().count() <= 128 && p.core.encode_utf16().count() <= 16_384
         })
     {
-        return false;
+        return None;
     }
-    if exact_full(input).is_some() || one_sided_structure(input) {
-        return true;
+    if let Some(exact) = exact_full(input) {
+        return Some(exact);
+    }
+    if one_sided_structure(input) && na <= MAX_ONE_SIDED_ITEMS && nb <= MAX_ONE_SIDED_ITEMS {
+        return Some(compare(input));
     }
     if na > MAX_ITEMS || nb > MAX_ITEMS || na.saturating_mul(nb) > MAX_PAIRS {
-        return false;
+        return None;
     }
     let work_old: usize = input
         .old
@@ -632,12 +641,13 @@ pub fn validate(input: &Input) -> bool {
         .iter()
         .map(|p| p.core.encode_utf16().count())
         .sum();
-    work_old.saturating_mul(work_new) <= 32_000_000
+    (work_old.saturating_mul(work_new) <= 32_000_000
         && input
             .old
             .iter()
             .chain(input.new.iter())
-            .all(|p| p.core.encode_utf16().count() <= 8192)
+            .all(|p| p.core.encode_utf16().count() <= 8192))
+    .then(|| compare(input))
 }
 
 #[cfg(test)]
@@ -649,6 +659,38 @@ mod tests {
             core: key.into(),
         }
     }
+    #[test]
+    fn exact_matching_at_parser_limit_uses_indexed_lineage() {
+        let old: Vec<_> = (0..MAX_EXACT_ITEMS)
+            .map(|i| item("1.", &format!("조항 provision {i:05}"), 1))
+            .collect();
+        let mut new = old.iter().cloned().rev().collect::<Vec<_>>();
+        let request = Input {
+            old: old.clone(),
+            new: new.clone(),
+        };
+        let result = try_compare(&request).expect("exact document at parser limit");
+        assert_eq!(result.matches.len(), MAX_EXACT_ITEMS);
+        assert!(
+            result
+                .matches
+                .iter()
+                .enumerate()
+                .all(|(i, m)| { m.old == i && m.new == MAX_EXACT_ITEMS - 1 - i && m.score == 1.0 })
+        );
+
+        new[0].core.push_str(" revised");
+        assert!(
+            try_compare(&Input {
+                old: old.clone(),
+                new: new.clone()
+            })
+            .is_none()
+        );
+        new.push(item("1.", "overflow", 1));
+        assert!(try_compare(&Input { old, new }).is_none());
+    }
+
     #[test]
     fn exact_insert_moves_existing_ordinals() {
         let a = vec![
