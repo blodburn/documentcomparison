@@ -97,6 +97,62 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(GetRustCounter("RawPairRustMatches")>initialRaw &&
           GetRustCounter("RawPairRustUnsupported")==0,
         "production raw-input Rust ComparePair did not own article and sentence review");
+    // A real large DOCX article exercises sparse changes with supplementary
+    // characters before each edit and a whole added/removed long article.
+    var longBodyOld=Path.Combine(dir,"rust-long-body-old.docx");
+    var longBodyNew=Path.Combine(dir,"rust-long-body-new.docx");
+    static string LongBodyParagraph(int i,bool revised)
+    {
+        if(i==10) return "개인정보 제공에 "+(revised ? "보류" : "승인")+" 여부를 기록합니다.";
+        if(i==85) return "보관 기준은 "+(revised ? "종이" : "전자")+" 기록입니다.";
+        return $"검증 기록 {i:D3} 😀 관련 문서의 세부 사항을 규정된 절차와 기준으로 확인합니다.";
+    }
+    var originalLongBody=string.Concat(Enumerable.Range(0,100).Select(i=>P(LongBodyParagraph(i,false))));
+    var revisedLongBody=string.Concat(Enumerable.Range(0,100).Select(i=>P(LongBodyParagraph(i,true))));
+    var additionalBody=string.Concat(Enumerable.Range(0,72)
+        .Select(i=>P($"Equipment inventory {i:D3} contains auxiliary hardware for outdoor telemetry. 🚀")));
+    Make(longBodyOld,P("제1조(개인정보 보호)")+originalLongBody);
+    Make(longBodyNew,P("제1조(개인정보 보호)")+revisedLongBody+P("제2조(장비 목록)")+additionalBody);
+    var beforeLongReview=GetRustCounter("RawPairRustMatches");
+    var beforeLongUnsupported=GetRustCounter("RawPairRustUnsupported");
+    var beforeLongSingle=GetRustCounter("SingleUnitRustMatches");
+    var longChange=await eng.CompareAsync(new[]{longBodyOld,longBodyNew},0,"legal",true,true);
+    var changedLongArticle=longChange.Rows.Single(r=>r.Members[0]?.Number=="1");
+    Check(changedLongArticle.Members[0]!.Body.Length>2048 &&
+        changedLongArticle.Members[1]!.Body.Length>2048,
+        "long article fixture did not cross the original input limit");
+    var longBodyMarkers=changedLongArticle.Markers.Where(m=>m.Part=="body").ToArray();
+    static string LongEndpointText(ComparisonRowVm row,MarkerVm m,int doc)
+    {
+        var location=m.Endpoints.Single(e=>e.TargetDoc==doc);
+        var member=row.Members[doc]!;
+        return (member.Header+"\n"+member.Body)[location.CharStart..location.CharEnd];
+    }
+    Check(longBodyMarkers.Length==2 &&
+        longBodyMarkers.Select(m=>LongEndpointText(changedLongArticle,m,0))
+            .SequenceEqual(new[]{"승인","전자"}) &&
+        longBodyMarkers.Select(m=>LongEndpointText(changedLongArticle,m,1))
+            .SequenceEqual(new[]{"보류","종이"}) &&
+        changedLongArticle.PlacementsFor(1,"body")
+            .Select(x=>changedLongArticle.Members[1]!.Body[x.Start..x.End])
+            .SequenceEqual(new[]{"보류","종이"}),
+        "long DOCX comparison changed unchanged text or shifted UTF-16 review markers");
+    var addedArticle=longChange.Rows.Single(r=>r.Members[1]?.Number=="2");
+    var longAddedMarker=addedArticle.Markers.Single(m=>m.Part=="body");
+    Check(addedArticle.Members[0] is null && addedArticle.Members[1]!.Body.Length>2048 &&
+        longAddedMarker.Action=="추가" &&
+        LongEndpointText(addedArticle,longAddedMarker,1)==addedArticle.Members[1]!.Body,
+        "long DOCX article addition was truncated or misaligned");
+    var longReverse=await eng.CompareAsync(new[]{longBodyOld,longBodyNew},1,"legal",true,true);
+    var deletedArticle=longReverse.Rows.Single(r=>r.Members[1]?.Number=="2");
+    var longDeletedMarker=deletedArticle.Markers.Single(m=>m.Part=="body");
+    Check(longDeletedMarker.Action=="삭제" &&
+        LongEndpointText(deletedArticle,longDeletedMarker,1)==deletedArticle.Members[1]!.Body &&
+        GetRustCounter("RawPairRustMatches")==beforeLongReview+2 &&
+        GetRustCounter("SingleUnitRustMatches")==beforeLongSingle+2 &&
+        GetRustCounter("RawPairRustUnsupported")==beforeLongUnsupported,
+        "Rust was bypassed or the long DOCX article deletion was truncated");
+    Console.WriteLine("PASS PRODUCTION RUST LONG DOCX BODY CHANGES AND ADD/DELETE");
     var generalBefore=Path.Combine(dir,"rust-general-old.docx");
     var generalAfter=Path.Combine(dir,"rust-general-new.docx");
     Make(generalBefore,P("Basic introductory paragraph")+P("General privacy terms"));

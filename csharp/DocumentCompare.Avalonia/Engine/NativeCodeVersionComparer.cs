@@ -1528,6 +1528,8 @@ public static class NativeCodeVersionComparer
     }
 
     private sealed record DocumentTokenBlocksWire(List<DocumentTokenBlock> Blocks);
+    private const int MaxRawDocumentBody = 16_384;
+
     /// <summary>
     /// ComparePair Rust implementation accepting only raw unit text and
     /// metadata: no C# matching/scoring/structural decisions are inputs.
@@ -1541,7 +1543,7 @@ public static class NativeCodeVersionComparer
         var exports=Native.Value;
         if(exports?.DocumentSingleUnit is null ||
             action is not ("insert" or "delete") ||
-            unit.Body.Length>2048 || unit.Header.Length>512)
+            unit.Body.Length>MaxRawDocumentBody || unit.Header.Length>512)
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{unit,action},
             new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase});
@@ -1578,7 +1580,7 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(revised);
         var exports=Native.Value;
         if(exports?.RawComparePair is null ||
-            old.Body.Length>2048 || revised.Body.Length>2048 ||
+            old.Body.Length>MaxRawDocumentBody || revised.Body.Length>MaxRawDocumentBody ||
             old.Header.Length>512 || revised.Header.Length>512 ||
             old.Title.Length>256 || revised.Title.Length>256)
             return null;

@@ -13,7 +13,7 @@ use crate::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 use unicode_general_category::{GeneralCategory, get_general_category};
 static SENTENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^.!?。！？]+[.!?。！？]").unwrap());
@@ -88,18 +88,26 @@ pub struct Result {
     pub markers: Vec<Marker>,
     pub structural: Vec<String>,
 }
+const MAX_DOCUMENT_BODY: usize = 16_384;
+const MAX_REVIEW_WINDOW: usize = 2_048;
+const MAX_CHANGED_UTF16: usize = 8_192;
+const MAX_CHANGED_WINDOWS: usize = 64;
+const MAX_BODY_MARKERS: usize = 1_024;
+
+fn validate_unit(u: &Unit) -> bool {
+    u.body.encode_utf16().count() <= MAX_DOCUMENT_BODY
+        && u.header.encode_utf16().count() <= 512
+        && u.title.encode_utf16().count() <= 256
+        && u.number.len() <= 100
+        && u.index <= 100_000
+        && matches!(
+            u.kind.as_str(),
+            "article" | "block" | "section" | "table-cell"
+        )
+}
+
 pub fn validate(req: &Input) -> bool {
-    [&req.old, &req.revised].iter().all(|u| {
-        u.body.encode_utf16().count() <= 2048
-            && u.header.encode_utf16().count() <= 512
-            && u.title.encode_utf16().count() <= 256
-            && u.number.len() <= 100
-            && u.index <= 100_000
-            && matches!(
-                u.kind.as_str(),
-                "article" | "block" | "section" | "table-cell"
-            )
-    })
+    validate_unit(&req.old) && validate_unit(&req.revised)
 }
 fn norm(s: &str, mode: &str) -> String {
     doc_normalize::convert(&doc_normalize::Input {
@@ -150,7 +158,173 @@ fn word_flags(s: &str) -> Vec<bool> {
         })
         .collect()
 }
+#[derive(Clone, Copy, Default)]
+struct ReviewPosition {
+    byte: usize,
+    utf16: usize,
+}
+
+struct LiteralBlock<'a> {
+    start: ReviewPosition,
+    end: ReviewPosition,
+    text: &'a str,
+}
+
+fn literal_blocks(text: &str) -> Vec<LiteralBlock<'_>> {
+    let mut source = text.char_indices().peekable();
+    let mut from = ReviewPosition::default();
+    let mut utf16 = 0;
+    let mut blocks = Vec::new();
+    while let Some((at, ch)) = source.next() {
+        utf16 += ch.len_utf16();
+        if ch != '\n'
+            && !(matches!(ch, '.' | '!' | '?' | '。' | '！' | '？')
+                && source.peek().is_none_or(|(_, next)| next.is_whitespace()))
+        {
+            continue;
+        }
+        let end = ReviewPosition {
+            byte: at + ch.len_utf8(),
+            utf16,
+        };
+        blocks.push(LiteralBlock {
+            start: from,
+            end,
+            text: &text[from.byte..end.byte],
+        });
+        from = end;
+    }
+    if from.byte < text.len() {
+        blocks.push(LiteralBlock {
+            start: from,
+            end: ReviewPosition {
+                byte: text.len(),
+                utf16,
+            },
+            text: &text[from.byte..],
+        });
+    }
+    blocks
+}
+
+fn unique_literal_blocks<'a>(blocks: &[LiteralBlock<'a>]) -> HashMap<&'a str, Option<usize>> {
+    let mut positions = HashMap::new();
+    for (i, b) in blocks.iter().enumerate() {
+        // Whitespace, punctuation and short labels cannot prove alignment.
+        if b.end.utf16 - b.start.utf16 >= 24 && b.text.chars().any(char::is_alphanumeric) {
+            positions
+                .entry(b.text)
+                .and_modify(|at| *at = None)
+                .or_insert(Some(i));
+        }
+    }
+    positions
+}
+
+fn review_long(
+    old: &str,
+    new: &str,
+    old_base: usize,
+    new_base: usize,
+    part: &str,
+    item: i32,
+    include_punct: bool,
+) -> Option<Vec<Marker>> {
+    let old_blocks = literal_blocks(old);
+    let new_blocks = literal_blocks(new);
+    let old_keys = unique_literal_blocks(&old_blocks);
+    let new_keys = unique_literal_blocks(&new_blocks);
+    let mut windows = Vec::new();
+    let (mut old_at, mut new_at) = (ReviewPosition::default(), ReviewPosition::default());
+    let mut last_new = None;
+    for (i, a) in old_blocks.iter().enumerate() {
+        if old_keys.get(a.text) != Some(&Some(i)) {
+            continue;
+        }
+        let Some(&Some(j)) = new_keys.get(a.text) else {
+            continue;
+        };
+        if last_new.is_some_and(|p| p >= j) {
+            // A different anchor order might be a movement, not an edit.
+            return None;
+        }
+        last_new = Some(j);
+        let b = &new_blocks[j];
+        windows.push((old_at, a.start, new_at, b.start));
+        (old_at, new_at) = (a.end, b.end);
+    }
+    last_new?;
+    windows.push((
+        old_at,
+        old_blocks.last()?.end,
+        new_at,
+        new_blocks.last()?.end,
+    ));
+    let mut changed_utf16 = 0;
+    let mut changed_windows = 0;
+    let mut hunk_cursor = 0;
+    let mut markers = Vec::new();
+    for (a0, a1, b0, b1) in windows {
+        let left = &old[a0.byte..a1.byte];
+        let right = &new[b0.byte..b1.byte];
+        if left == right {
+            continue;
+        }
+        let a_len = a1.utf16 - a0.utf16;
+        let b_len = b1.utf16 - b0.utf16;
+        changed_utf16 += a_len + b_len;
+        changed_windows += 1;
+        if a_len.max(b_len) > MAX_REVIEW_WINDOW
+            || changed_utf16 > MAX_CHANGED_UTF16
+            || changed_windows > MAX_CHANGED_WINDOWS
+        {
+            return None;
+        }
+        let mut events = review_bounded(
+            left,
+            right,
+            old_base + a0.utf16,
+            new_base + b0.utf16,
+            part,
+            item,
+            include_punct,
+        )?;
+        // The managed renderer sorts by hunk before character position.
+        // Keep each legacy window's local ordering without interleaving
+        // markers from separate anchored windows.
+        let mut next_hunk = hunk_cursor;
+        for event in &mut events {
+            event.hunk_order += hunk_cursor;
+            next_hunk = next_hunk.max(event.hunk_order + 1);
+        }
+        hunk_cursor = next_hunk;
+        markers.extend(events);
+        if markers.len() > MAX_BODY_MARKERS {
+            return None;
+        }
+    }
+    Some(markers)
+}
+
 fn review(
+    old: &str,
+    new: &str,
+    old_base: usize,
+    new_base: usize,
+    part: &str,
+    item: i32,
+    include_punct: bool,
+) -> Option<Vec<Marker>> {
+    if old == new {
+        return Some(vec![]);
+    }
+    if old.encode_utf16().count().max(new.encode_utf16().count()) <= MAX_REVIEW_WINDOW {
+        return review_bounded(old, new, old_base, new_base, part, item, include_punct);
+    }
+    review_long(old, new, old_base, new_base, part, item, include_punct)
+}
+
+fn review_bounded(
     old: &str,
     new: &str,
     old_base: usize,
@@ -559,8 +733,14 @@ pub fn compare(req: &Input) -> Option<Result> {
     let a = doc_parts::parse_parts(&old.body).ok()?.parts;
     let b = doc_parts::parse_parts(&new.body).ok()?.parts;
     if a.len() != b.len() {
-        // Different cardinality is owned only when survivor lineage is
-        // exact and an obsolete wrapper is the sole removed item.
+        // Different cardinality still uses the legacy-width search for
+        // an obsolete wrapper. Do not widen that structural search when
+        // enabling bounded review of long corresponding parts.
+        if old.body.encode_utf16().count() > MAX_REVIEW_WINDOW
+            || new.body.encode_utf16().count() > MAX_REVIEW_WINDOW
+        {
+            return None;
+        }
         return collapsed_wrapper(old, new, &a, &b);
     }
     if a.len() > 64 {
@@ -645,11 +825,15 @@ pub fn compare(req: &Input) -> Option<Result> {
             };
             structural.push(text);
         }
-        if norm(&x.core, "normalize") == norm(&y.core, "normalize") && x.core != y.core {
-            return None;
-        }
         if x.core == y.core {
             continue;
+        }
+        let old_size = x.core.encode_utf16().count();
+        let new_size = y.core.encode_utf16().count();
+        if old_size.max(new_size) <= MAX_REVIEW_WINDOW
+            && norm(&x.core, "normalize") == norm(&y.core, "normalize")
+        {
+            return None;
         }
         body_changed = true;
         // Rewrite fallback in the source C# follows low PartSimilarity
@@ -716,12 +900,6 @@ pub fn compare(req: &Input) -> Option<Result> {
                 continue;
             }
         }
-        // Specialized Korean, high-entropy full rewrite and retained
-        // sentence review remain explicit unsupported cases until the
-        // corresponding Rust-owned policy is integrated here.
-        if x.core.encode_utf16().count() > 2048 || y.core.encode_utf16().count() > 2048 {
-            return None;
-        }
         markers.extend(review(
             &x.core,
             &y.core,
@@ -760,6 +938,9 @@ pub fn compare(req: &Input) -> Option<Result> {
         };
         structural.insert(0, format!("상태: {kind} 변경"));
     }
+    if markers.len() > MAX_BODY_MARKERS || structural.len() > 256 {
+        return None;
+    }
     Some(Result {
         markers,
         structural,
@@ -773,29 +954,7 @@ pub struct SingleInput {
     pub action: String,
 }
 pub fn single(v: &SingleInput) -> Option<Result> {
-    if !matches!(v.action.as_str(), "insert" | "delete")
-        || !validate(&Input {
-            old: Unit {
-                index: v.unit.index,
-                kind: v.unit.kind.clone(),
-                number: v.unit.number.clone(),
-                title: v.unit.title.clone(),
-                header: v.unit.header.clone(),
-                body: v.unit.body.clone(),
-                cell: None,
-            },
-            revised: Unit {
-                index: v.unit.index,
-                kind: v.unit.kind.clone(),
-                number: v.unit.number.clone(),
-                title: v.unit.title.clone(),
-                header: v.unit.header.clone(),
-                body: v.unit.body.clone(),
-                cell: None,
-            },
-            include_punctuation: true,
-        })
-    {
+    if !matches!(v.action.as_str(), "insert" | "delete") || !validate_unit(&v.unit) {
         return None;
     }
     let kind = if v.unit.kind == "article" {
@@ -882,6 +1041,111 @@ mod tests {
             cell: None,
         }
     }
+    fn long_anchor_line(i: usize) -> String {
+        format!("검증 기록 {i:03} 😀 관련 문서의 세부 사항을 규정된 절차와 기준으로 확인합니다.\n")
+    }
+
+    #[test]
+    fn long_anchored_edits_equal_bounded_review_at_original_utf16_offsets() {
+        let mut old = (0..100).map(long_anchor_line).collect::<Vec<_>>();
+        old[10] = "개인정보 제공에 승인 여부를 기록합니다.\n".into();
+        old[85] = "보관 기준은 전자 기록입니다.\n".into();
+        let mut new = old.clone();
+        new[10] = "개인정보 제공에 보류 여부를 기록합니다.\n".into();
+        new[85] = "보관 기준은 종이 기록입니다.\n".into();
+        let old_text = old.concat();
+        let new_text = new.concat();
+        assert!(old_text.encode_utf16().count() > MAX_REVIEW_WINDOW);
+        let result = compare(&Input {
+            old: unit("8", old_text.trim_end()),
+            revised: unit("8", new_text.trim_end()),
+            include_punctuation: true,
+        })
+        .unwrap();
+        let base = "Article 8 (Privacy)".len() + 1;
+        let mut expected = Vec::new();
+        for i in [10, 85] {
+            let old_start = base
+                + old[..i]
+                    .iter()
+                    .map(|s| s.encode_utf16().count())
+                    .sum::<usize>();
+            let new_start = base
+                + new[..i]
+                    .iter()
+                    .map(|s| s.encode_utf16().count())
+                    .sum::<usize>();
+            expected.extend(
+                review_bounded(&old[i], &new[i], old_start, new_start, "body", 0, true).unwrap(),
+            );
+        }
+        assert_eq!(result.markers.len(), 2);
+        assert!(result.markers[0].hunk_order < result.markers[1].hunk_order);
+        for (actual, bounded) in result.markers.iter().zip(&expected) {
+            let mut bounded = bounded.clone();
+            bounded.hunk_order = actual.hunk_order;
+            assert_eq!(actual, &bounded);
+        }
+        assert_eq!(result.markers[0].new_text, "보류");
+        assert_eq!(result.markers[1].new_text, "종이");
+    }
+
+    #[test]
+    fn wide_or_crossing_long_review_is_not_guessed() {
+        let old = (0..100).map(long_anchor_line).collect::<Vec<_>>();
+        let mut reordered = old.clone();
+        reordered.swap(40, 60);
+        assert!(
+            compare(&Input {
+                old: unit("8", &old.concat()),
+                revised: unit("8", &reordered.concat()),
+                include_punctuation: true,
+            })
+            .is_none()
+        );
+        let old_wide = long_anchor_line(0) + &"가".repeat(2100);
+        let new_wide = long_anchor_line(0) + &"나".repeat(2100);
+        assert!(
+            compare(&Input {
+                old: unit("8", &old_wide),
+                revised: unit("8", &new_wide),
+                include_punctuation: true,
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn one_sided_long_units_emit_exact_full_spans_within_linear_bound() {
+        let body = "😀".repeat(MAX_DOCUMENT_BODY / 2);
+        let offset = "Article 8 (Privacy)".len() + 1;
+        for action in ["insert", "delete"] {
+            let result = single(&SingleInput {
+                unit: unit("8", &body),
+                action: action.into(),
+            })
+            .unwrap();
+            assert_eq!(result.markers.len(), 2);
+            let m = &result.markers[1];
+            let (start, end, text) = if action == "insert" {
+                (m.new_start, m.new_end, &m.new_text)
+            } else {
+                (m.old_start, m.old_end, &m.old_text)
+            };
+            assert_eq!(
+                (start, end, text),
+                (offset, offset + MAX_DOCUMENT_BODY, &body)
+            );
+        }
+        assert!(
+            single(&SingleInput {
+                unit: unit("8", &(body + "x")),
+                action: "insert".into()
+            })
+            .is_none()
+        );
+    }
+
     #[test]
     fn same_raw_article_renumbering_is_independent() {
         let result = compare(&Input {
