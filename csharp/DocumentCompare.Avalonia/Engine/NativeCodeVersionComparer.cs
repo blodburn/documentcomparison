@@ -704,7 +704,7 @@ public static class NativeCodeVersionComparer
     {
         ArgumentNullException.ThrowIfNull(source);
         var exports = Native.Value;
-        if (exports?.DocumentParts is null || source.Length > 131_072)
+        if (exports?.DocumentParts is null || source.Length > 524_288)
             return null;
         var input = new UTF8Encoding(false, true).GetBytes(source);
         var status = exports.DocumentParts(input, (nuint)input.Length, out var output);
@@ -1852,7 +1852,7 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(markers);
         var exports=Native.Value;
         if(exports?.DocumentReplacementCoalesce is null ||
-            markers.Count>384 || markers.Any(m=>m.Index<0 || m.Index>=4096 ||
+            markers.Count>8192 || markers.Any(m=>m.Index<0 ||
                 m.TextLength<0 || m.TextLength>131072 ||
                 m.Kind is not ("delete" or "add") ||
                 m.Part is null || m.Visible is null ||
@@ -1860,7 +1860,7 @@ public static class NativeCodeVersionComparer
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{markers},
             new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase});
-        if(bytes.Length>1024*1024) return null;
+        if(bytes.Length>4*1024*1024) return null;
         var status=exports.DocumentReplacementCoalesce(bytes,(nuint)bytes.Length,out var output);
         try
         {

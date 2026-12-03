@@ -877,7 +877,7 @@ pub unsafe extern "C" fn dc_parse_document_parts_utf8(
     }
     // SAFETY: writable result required by caller.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if input_len > 3 * 131_072 || (input_len > 0 && input.is_null()) {
+    if input_len > 3 * crate::doc_parts::MAX_UTF16 || (input_len > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1810,7 +1810,7 @@ pub unsafe extern "C" fn dc_coalesce_document_replacements_utf8(
     }
     // SAFETY: caller guarantees writable exclusive output.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if length > 1024 * 1024 || (length > 0 && input.is_null()) {
+    if length > 4 * 1024 * 1024 || (length > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {

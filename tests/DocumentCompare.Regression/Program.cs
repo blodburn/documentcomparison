@@ -3228,6 +3228,8 @@ if (NativeCodeVersionComparer.IsAvailable)
         "① First.  ② Second.  ③ Third",
         "Intro text\r\n\uFEFF① Part\r\n\u200C② Part",
     };
+    samples.Add("소개😀\r\n"+string.Concat(Enumerable.Range(1,4500)
+        .Select(i=>$"{i}. 개정 조항과 설명이 포함된 긴 항목입니다. 😀 test\r\n")));
     var rand=new Random(20261022);
     string[] structuralLabels={"①","②","③","(1)","(2)","(3)","가.","나.","다.","1.","2.","3.","(a)","(b)","(i)","(ii)","(iii)","a.","b.","c."};
     string[] cores={"동의없이","동의 없이","개인정보 보호","Article 8 (1)","개인정보 처리","영업비밀","새로운 내용", "정기감사", "😀 개인정보","고객","제2조"};
@@ -5284,6 +5286,24 @@ if (NativeCodeVersionComparer.IsAvailable)
             reference.Zip(rust).All(x=>Same(x.First,x.Second)),
             "Rust replacement coalescing changed final marker sequence "+trial);
     }
+    var largeInput=(System.Collections.IList)Activator.CreateInstance(listType)!;
+    const int largePairCount=2100;
+    for(var k=0;k<largePairCount;k++)
+    {
+        var pos=1_100_000+k*200;
+        largeInput.Add(markerDel.Invoke(null,new object[]{
+            "A↔B",0,0,1,"이전",pos,pos+3,pos,"body",k,k}));
+        largeInput.Add(markerAdd.Invoke(null,new object[]{
+            "A↔B",0,0,1,"이후",pos,pos,pos+3,"body",k,k}));
+    }
+    var largeReference=((System.Collections.IEnumerable)original.Invoke(null,
+        new object[]{largeInput,0,1})!).Cast<object>().ToArray();
+    var largeRust=((System.Collections.IEnumerable)active.Invoke(null,
+        new object[]{largeInput,0,1})!).Cast<object>().ToArray();
+    Check(largeReference.Length==largePairCount && largeRust.Length==largePairCount &&
+        largeReference.Zip(largeRust).All(x=>Same(x.First,x.Second)),
+        "Rust replacement coalescing must preserve parity above 4096 markers");
+    corpusSize++;
     var afterMatch=(long)matches.GetValue(null)!;
     var afterMismatch=(long)mismatches.GetValue(null)!;
     Check(afterMatch-beforeMatch==corpusSize &&

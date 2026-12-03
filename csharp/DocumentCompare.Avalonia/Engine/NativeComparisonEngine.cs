@@ -1779,7 +1779,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<NativeMarker> CoalesceLocationReplacements(
         List<NativeMarker> events,int oldDoc,int newDoc)
     {
-        if(events.Count>4096) return CoalesceLocationReplacementsCSharp(events,oldDoc,newDoc);
         try
         {
             var wires=new List<NativeCodeVersionComparer.DocumentReplacementMarker>();
@@ -2811,7 +2810,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<NativePart> ParseParts(string text)
     {
 
-        if (text.Length > 131_072) return ParsePartsCSharp(text);
         try
         {
             var rust = NativeCodeVersionComparer.ParseDocumentParts(text);
