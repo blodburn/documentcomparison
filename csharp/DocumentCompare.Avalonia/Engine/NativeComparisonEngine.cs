@@ -682,7 +682,8 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         IReadOnlyList<List<NativeUnit>> docs,int baseIndex,CancellationToken token)
     {
         var counts=docs.Select(d=>d.Count).ToArray();
-        if (docs.Count is < 2 or > 3 || counts.Any(x=>x>512))
+        if (docs.Count is < 2 or > 3 ||
+            counts.Any(x=>x>NativeCodeVersionComparer.MaxAlignedDocumentUnits))
             return BuildRowsCSharp(docs,baseIndex,token);
         var baseline=docs[baseIndex];
         try
@@ -694,25 +695,47 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 if (doc==baseIndex) continue;
                 token.ThrowIfCancellationRequested();
                 var found=MatchUnitSequence(baseline,docs[doc],token);
-                var used=found.Select(x=>x.Other).ToHashSet();
                 matches.AddRange(found.Select(x=>
                     new NativeCodeVersionComparer.DocumentRowMatch(
                         doc,x.Base,x.Other)));
+                var byOther=found.OrderBy(x=>x.Other).ToArray();
+                var next=0;
                 for(var index=0;index<docs[doc].Count;index++)
-                    if (!used.Contains(index))
-                        additions.Add(new(doc,index,
-                            AdditionSlot(index,found,baseline.Count),
-                            docs[doc][index].Index));
+                {
+                    if ((index & 255)==0) token.ThrowIfCancellationRequested();
+                    while (next<byOther.Length && byOther[next].Other<index) next++;
+                    if (next<byOther.Length && byOther[next].Other==index) continue;
+                    // Same gap rule as AdditionSlot, with one linear scan of
+                    // the counterpart indices rather than sorting per insertion.
+                    var prev=next>0 ? byOther[next-1] : null;
+                    var after=next<byOther.Length ? byOther[next] : null;
+                    var slot=prev is not null
+                        ? after is not null && prev.Base<after.Base
+                            ? after.Base : Math.Min(baseline.Count,prev.Base+1)
+                        : after?.Base ?? baseline.Count;
+                    additions.Add(new(doc,index,slot,docs[doc][index].Index));
+                }
             }
-            if (additions.Count>192 || matches.Count>1024)
-                return BuildRowsCSharp(docs,baseIndex,token);
 
-            var rawUnits=docs.Select(doc=>
-                (IReadOnlyList<NativeCodeVersionComparer.RawLineageUnit>)
-                doc.Select(u=>new NativeCodeVersionComparer.RawLineageUnit(
-                    u.Kind,u.Number,u.Title,u.Header,u.Body)).ToArray()).ToArray();
-            var native=NativeCodeVersionComparer.AlignDocumentRawRows(
-                rawUnits,baseIndex,matches,additions);
+            // Merge eligibility matters only when distinct comparison
+            // documents have an insertion in the very same baseline gap.
+            // Send indices only for A/B and unambiguous A/B/C placement.
+            var competingAdditions=docs.Count==3 && additions
+                .GroupBy(a=>a.Slot).Any(g=>g.Any(a=>a.Doc!=g.First().Doc));
+            IReadOnlyList<IReadOnlyList<int?>>? native;
+            if (!competingAdditions)
+                native=NativeCodeVersionComparer.AlignDocumentRows(
+                    counts,baseIndex,matches,additions,Array.Empty<
+                        NativeCodeVersionComparer.DocumentRowMerge>());
+            else
+            {
+                var rawUnits=docs.Select(doc=>
+                    (IReadOnlyList<NativeCodeVersionComparer.RawLineageUnit>)
+                    doc.Select(u=>new NativeCodeVersionComparer.RawLineageUnit(
+                        u.Kind,u.Number,u.Title,u.Header,u.Body)).ToArray()).ToArray();
+                native=NativeCodeVersionComparer.AlignDocumentRawRows(
+                    rawUnits,baseIndex,matches,additions);
+            }
             if (native is null) return BuildRowsCSharp(docs,baseIndex,token);
             var rows=native.Select(indices=>indices.Select((idx,doc)=>
                 idx.HasValue ? docs[doc][idx.Value] : null).ToArray()).ToList();
@@ -830,8 +853,8 @@ public sealed class NativeComparisonEngine : IComparisonEngine
             .Where(i=>a[i].TableCell is not null).ToList();
         var newCellIndices=Enumerable.Range(0,b.Count)
             .Where(j=>b[j].TableCell is not null).ToList();
-        if (oldCellIndices.Count>256 || newCellIndices.Count>256 ||
-            a.Count>4096 || b.Count>4096)
+        if (a.Count>NativeCodeVersionComparer.MaxDocumentTableCells ||
+            b.Count>NativeCodeVersionComparer.MaxDocumentTableCells)
             return MatchStructuredUnitsCSharp(a,b,token);
         token.ThrowIfCancellationRequested();
         try
@@ -1779,7 +1802,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<NativeMarker> CoalesceLocationReplacements(
         List<NativeMarker> events,int oldDoc,int newDoc)
     {
-        if(events.Count>4096) return CoalesceLocationReplacementsCSharp(events,oldDoc,newDoc);
         try
         {
             var wires=new List<NativeCodeVersionComparer.DocumentReplacementMarker>();
@@ -2811,7 +2833,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<NativePart> ParseParts(string text)
     {
 
-        if (text.Length > 131_072) return ParsePartsCSharp(text);
         try
         {
             var rust = NativeCodeVersionComparer.ParseDocumentParts(text);
@@ -3240,10 +3261,10 @@ public sealed class NativeComparisonEngine : IComparisonEngine
 
     private static List<PartMatch> MatchParts(IReadOnlyList<NativePart> a, IReadOnlyList<NativePart> b)
     {
-        // Rust owns exact reordered bodies (up to 1024 items), and all
-        // other bounded semantic part matches (up to 256 / 16,384 pairs).
-        // Unsupported requests retain the original C# fallback.
-        if (a.Count > 1_024 || b.Count > 1_024 ||
+        // Large exact reorders and one-sided insertions/deletions stay native.
+        // The dense semantic candidate budget is still enforced on the Rust side.
+        if (a.Count > NativeCodeVersionComparer.MaxFullDocumentMatchItems ||
+            b.Count > NativeCodeVersionComparer.MaxFullDocumentMatchItems ||
             a.Sum(p => (long)p.Core.Length) + b.Sum(p => (long)p.Core.Length) > 524_288 ||
             a.Any(p => p.Core.Length > 16_384) ||
             b.Any(p => p.Core.Length > 16_384))
@@ -3531,7 +3552,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
     private static List<PartNode> BuildPartHierarchy(IReadOnlyList<NativePart> parts)
     {
 
-        if (parts.Count > 4096) return BuildPartHierarchyCSharp(parts);
         try
         {
             var native = NativeCodeVersionComparer.AnalyzeDocumentHierarchy(
@@ -3999,7 +4019,7 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         var rightNodes = BuildPartHierarchy(rp);
         var byRight = matches.ToDictionary(x => x.New, x => x.Old);
         var matchedLeft = matches.Select(x => x.Old).ToHashSet();
-        var emittedLeft = new HashSet<int>();
+        var nextLeftOnly = 0;
 
         static (int Start, int End, string Text) Slice(string body, NativePart part)
         {
@@ -4031,7 +4051,6 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 RightStart = rs.Item1,
                 RightEnd = rs.Item2
             });
-            if (li.HasValue) emittedLeft.Add(li.Value);
         }
 
         // Follow the revised/right document order. Deleted left-only rows are inserted just before
@@ -4041,16 +4060,20 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         {
             if (byRight.TryGetValue(r, out var l))
             {
-                foreach (var oldOnly in Enumerable.Range(0, l)
-                    .Where(x => !matchedLeft.Contains(x) && !emittedLeft.Contains(x)))
-                    Add(oldOnly, null);
+                // Each old index is visited once even if matches reorder.
+                // Earlier left-only indices were emitted before the first
+                // matched row whose old index exceeded them.
+                while (nextLeftOnly < l)
+                {
+                    if (!matchedLeft.Contains(nextLeftOnly)) Add(nextLeftOnly, null);
+                    nextLeftOnly++;
+                }
                 Add(l, r);
             }
             else Add(null, r);
         }
-        foreach (var oldOnly in Enumerable.Range(0, lp.Count)
-            .Where(x => !matchedLeft.Contains(x) && !emittedLeft.Contains(x)))
-            Add(oldOnly, null);
+        for (; nextLeftOnly < lp.Count; nextLeftOnly++)
+            if (!matchedLeft.Contains(nextLeftOnly)) Add(nextLeftOnly, null);
 
         return rows;
     }

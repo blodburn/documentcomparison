@@ -40,14 +40,17 @@ pub struct Input {
 pub struct Result {
     pub rows: Vec<Vec<Option<usize>>>,
 }
+const MAX_UNITS_PER_DOC: usize = 8_192;
+const MAX_LINKS: usize = 2 * MAX_UNITS_PER_DOC;
+
 pub fn validate(input: &Input) -> bool {
     let docs = input.counts.len();
     if !(2..=3).contains(&docs)
         || input.base_doc >= docs
-        || input.counts.iter().any(|&v| v > 512)
-        || input.additions.len() > 192
+        || input.counts.iter().any(|&v| v > MAX_UNITS_PER_DOC)
+        || input.additions.len() > MAX_LINKS
         || input.allowed_merge.len() > 18432
-        || input.matched.len() > 1024
+        || input.matched.len() > MAX_LINKS
     {
         return false;
     }
@@ -89,7 +92,7 @@ pub fn validate(input: &Input) -> bool {
 pub fn align(input: &Input) -> Result {
     let docs = input.counts.len();
     let base = input.base_doc;
-    let mut rows: Vec<Vec<Option<usize>>> = (0..input.counts[base])
+    let mut base_rows: Vec<Vec<Option<usize>>> = (0..input.counts[base])
         .map(|i| {
             let mut row = vec![None; docs];
             row[base] = Some(i);
@@ -97,7 +100,7 @@ pub fn align(input: &Input) -> Result {
         })
         .collect();
     for m in &input.matched {
-        rows[m.base][m.doc] = Some(m.other);
+        base_rows[m.base][m.doc] = Some(m.other);
     }
     let mut grouped: BTreeMap<usize, Vec<&Addition>> = BTreeMap::new();
     for a in &input.additions {
@@ -108,23 +111,32 @@ pub fn align(input: &Input) -> Result {
         .iter()
         .map(|m| ((m.left_doc, m.left_other), (m.right_doc, m.right_other)))
         .collect();
-    for (slot, mut additions) in grouped.into_iter().rev() {
+    // Write rows in baseline-slot order rather than shifting the tail for
+    // every insertion. This preserves the original immutable baseline axis.
+    let mut rows = Vec::with_capacity(base_rows.len() + input.additions.len());
+    let mut remaining_base = base_rows.into_iter();
+    for slot in 0..=input.counts[base] {
+        let mut additions = grouped.remove(&slot).unwrap_or_default();
         additions.sort_by_key(|a| (a.unit_index, a.doc));
         let mut pending: Vec<Vec<Option<usize>>> = Vec::new();
         for a in additions {
-            let selected = pending.iter().position(|r| {
-                if r[a.doc].is_some() {
-                    return false;
-                }
-                let Some((existing_doc, other)) = r
-                    .iter()
-                    .enumerate()
-                    .find_map(|(d, &x)| x.map(|other| (d, other)))
-                else {
-                    return false;
-                };
-                merges.contains(&((existing_doc, other), (a.doc, a.other)))
-            });
+            let selected = (!merges.is_empty())
+                .then(|| {
+                    pending.iter().position(|r| {
+                        if r[a.doc].is_some() {
+                            return false;
+                        }
+                        let Some((existing_doc, other)) = r
+                            .iter()
+                            .enumerate()
+                            .find_map(|(d, &x)| x.map(|other| (d, other)))
+                        else {
+                            return false;
+                        };
+                        merges.contains(&((existing_doc, other), (a.doc, a.other)))
+                    })
+                })
+                .flatten();
             if let Some(index) = selected {
                 pending[index][a.doc] = Some(a.other);
             } else {
@@ -133,14 +145,67 @@ pub fn align(input: &Input) -> Result {
                 pending.push(row);
             }
         }
-        let at = slot.min(rows.len());
-        rows.splice(at..at, pending);
+        rows.extend(pending);
+        if let Some(base_row) = remaining_base.next() {
+            rows.push(base_row);
+        }
     }
     Result { rows }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_index_only_alignment_preserves_baseline_gaps() {
+        let n = 1024;
+        let input = Input {
+            counts: vec![n + 1, n, n + 1],
+            base_doc: 1,
+            matched: (0..n)
+                .flat_map(|i| {
+                    [
+                        Matched {
+                            doc: 0,
+                            base: i,
+                            other: i + 1,
+                        },
+                        Matched {
+                            doc: 2,
+                            base: i,
+                            other: i,
+                        },
+                    ]
+                })
+                .collect(),
+            additions: vec![
+                Addition {
+                    doc: 0,
+                    other: 0,
+                    slot: 0,
+                    unit_index: 0,
+                },
+                Addition {
+                    doc: 2,
+                    other: n,
+                    slot: n,
+                    unit_index: n,
+                },
+            ],
+            allowed_merge: vec![],
+        };
+        assert!(validate(&input));
+        let rows = align(&input).rows;
+        assert_eq!(rows.len(), n + 2);
+        assert_eq!(rows[0], vec![Some(0), None, None]);
+        assert_eq!(rows[n + 1], vec![None, None, Some(n)]);
+        assert!(
+            rows[1..=n]
+                .iter()
+                .enumerate()
+                .all(|(i, row)| row.as_slice() == [Some(i + 1), Some(i), Some(i)])
+        );
+    }
+
     #[test]
     fn merges_shared_third_document_addition() {
         let input = Input {

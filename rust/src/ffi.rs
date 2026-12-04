@@ -877,7 +877,7 @@ pub unsafe extern "C" fn dc_parse_document_parts_utf8(
     }
     // SAFETY: writable result required by caller.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if input_len > 3 * 131_072 || (input_len > 0 && input.is_null()) {
+    if input_len > 3 * crate::doc_parts::MAX_UTF16 || (input_len > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -954,7 +954,7 @@ pub unsafe extern "C" fn dc_document_part_hierarchy_json_utf8(
     }
     // SAFETY: caller supplies exclusive writable output.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if length > 131_072 || (length > 0 && input.is_null()) {
+    if length > 262_144 || (length > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1241,8 +1241,8 @@ pub unsafe extern "C" fn dc_select_document_cross_level_parts_utf8(
     }
 }
 
-/// Whole legal-item MatchParts choice pipeline using precomputed canonical
-/// C# structural and similarity feature vectors. Caller must parity check.
+/// Whole legal-item MatchParts choice pipeline using the original part labels
+/// and text. Rust derives structural and similarity features as needed.
 /// # Safety
 /// Input must be readable for length bytes and output must be writable
 /// exclusively until the call returns; free data via dc_free_ast_json_result.
@@ -1268,10 +1268,8 @@ pub unsafe extern "C" fn dc_match_document_parts_full_utf8(
             unsafe { slice::from_raw_parts(input, length) }
         };
         let request: crate::doc_match_full::Input = serde_json::from_slice(bytes).map_err(|_| 1)?;
-        if !crate::doc_match_full::validate(&request) {
-            return Err(3);
-        }
-        serde_json::to_vec(&crate::doc_match_full::checked(&request)).map_err(|_| 4)
+        let result = crate::doc_match_full::try_compare(&request).ok_or(3)?;
+        serde_json::to_vec(&result).map_err(|_| 4)
     }));
     match result {
         Ok(Ok(json)) => {
@@ -1810,7 +1808,7 @@ pub unsafe extern "C" fn dc_coalesce_document_replacements_utf8(
     }
     // SAFETY: caller guarantees writable exclusive output.
     unsafe { ptr::write(output, DcAstJsonResult::empty()) };
-    if length > 1024 * 1024 || (length > 0 && input.is_null()) {
+    if length > 4 * 1024 * 1024 || (length > 0 && input.is_null()) {
         return 2;
     }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -2297,10 +2295,8 @@ pub unsafe extern "C" fn dc_match_unit_lineage_raw_utf8(
         };
         let req: crate::doc_unit_lineage_raw::Input =
             serde_json::from_slice(data).map_err(|_| 1)?;
-        if !crate::doc_unit_lineage_raw::validate(&req) {
-            return Err(3);
-        }
-        serde_json::to_vec(&crate::doc_unit_lineage_raw::match_raw(&req)).map_err(|_| 4)
+        let result = crate::doc_unit_lineage_raw::try_match_raw(&req).ok_or(3)?;
+        serde_json::to_vec(&result).map_err(|_| 4)
     }));
     match answer {
         Ok(Ok(raw)) => {

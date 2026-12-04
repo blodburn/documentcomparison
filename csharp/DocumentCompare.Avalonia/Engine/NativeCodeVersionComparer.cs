@@ -704,7 +704,7 @@ public static class NativeCodeVersionComparer
     {
         ArgumentNullException.ThrowIfNull(source);
         var exports = Native.Value;
-        if (exports?.DocumentParts is null || source.Length > 131_072)
+        if (exports?.DocumentParts is null || source.Length > 524_288)
             return null;
         var input = new UTF8Encoding(false, true).GetBytes(source);
         var status = exports.DocumentParts(input, (nuint)input.Length, out var output);
@@ -720,7 +720,7 @@ public static class NativeCodeVersionComparer
             Marshal.Copy(output.Data, bytes, 0, bytes.Length);
             var parsed = JsonSerializer.Deserialize<DocumentPartsWire>(bytes,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (parsed?.Parts is null || parsed.Parts.Count > 4097)
+            if (parsed?.Parts is null || parsed.Parts.Count > 8193)
                 throw new InvalidDataException("Rust 항·호 구조 분석 결과 개수 오류");
             var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
             var lastStart = 0;
@@ -750,11 +750,11 @@ public static class NativeCodeVersionComparer
     {
         ArgumentNullException.ThrowIfNull(labels);
         var exports = Native.Value;
-        if (exports?.DocumentHierarchy is null || labels.Count > 4096 ||
+        if (exports?.DocumentHierarchy is null || labels.Count > 8193 ||
             labels.Any(l => l is null || l.Length > 128))
             return null;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { labels });
-        if (bytes.Length > 131_072) return null;
+        if (bytes.Length > 262_144) return null;
         var status = exports.DocumentHierarchy(bytes, (nuint)bytes.Length, out var output);
         try
         {
@@ -1086,10 +1086,11 @@ public static class NativeCodeVersionComparer
     }
 
     /// <summary>
-    /// Full structural MatchParts selection pipeline. Source-derived
-    /// normalization/semantic similarity remain C# inputs and callers
-    /// must compare the complete result to the canonical C# engine.
+    /// Full structural MatchParts pipeline from the original labels and text.
+    /// Rust derives structural and similarity features when needed.
     /// </summary>
+    internal const int MaxFullDocumentMatchItems = 8_193;
+
     public static IReadOnlyList<FullDocumentMatch>? MatchDocumentPartsFull(
         IReadOnlyList<FullDocumentMatchItem> oldItems,
         IReadOnlyList<FullDocumentMatchItem> newItems)
@@ -1098,7 +1099,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(newItems);
         var exports = Native.Value;
         if (exports?.FullDocumentMatch is null ||
-            oldItems.Count > 1_024 || newItems.Count > 1_024 ||
+            oldItems.Count > MaxFullDocumentMatchItems ||
+            newItems.Count > MaxFullDocumentMatchItems ||
             oldItems.Any(x => x.Label is null || x.Core is null ||
                 x.Label.Length > 128 || x.Core.Length > 16_384) ||
             newItems.Any(x => x.Label is null || x.Core is null ||
@@ -1389,6 +1391,8 @@ public static class NativeCodeVersionComparer
     }
 
     private sealed record GenericUnitsWire(List<DocumentGenericUnitMatch> Matches);
+    internal const int MaxDocumentTableCells = 4_096;
+
     /// <summary>
     /// Match DOCX table rows and columns via Rust using original C#
     /// normalized cell keys and structural coordinates.
@@ -1401,7 +1405,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(newCells);
         var exports=Native.Value;
         if (exports?.DocumentTableMatcher is null ||
-            oldCells.Count>256 || newCells.Count>256 ||
+            oldCells.Count>MaxDocumentTableCells ||
+            newCells.Count>MaxDocumentTableCells ||
             oldCells.Any(c=>c.Index<0 || c.Table<0 || c.Row<0 || c.Key is null || c.Key.Length>8192) ||
             newCells.Any(c=>c.Index<0 || c.Table<0 || c.Row<0 || c.Key is null || c.Key.Length>8192))
             return null;
@@ -1523,6 +1528,8 @@ public static class NativeCodeVersionComparer
     }
 
     private sealed record DocumentTokenBlocksWire(List<DocumentTokenBlock> Blocks);
+    private const int MaxRawDocumentBody = 16_384;
+
     /// <summary>
     /// ComparePair Rust implementation accepting only raw unit text and
     /// metadata: no C# matching/scoring/structural decisions are inputs.
@@ -1536,7 +1543,7 @@ public static class NativeCodeVersionComparer
         var exports=Native.Value;
         if(exports?.DocumentSingleUnit is null ||
             action is not ("insert" or "delete") ||
-            unit.Body.Length>2048 || unit.Header.Length>512)
+            unit.Body.Length>MaxRawDocumentBody || unit.Header.Length>512)
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{unit,action},
             new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase});
@@ -1573,7 +1580,7 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(revised);
         var exports=Native.Value;
         if(exports?.RawComparePair is null ||
-            old.Body.Length>2048 || revised.Body.Length>2048 ||
+            old.Body.Length>MaxRawDocumentBody || revised.Body.Length>MaxRawDocumentBody ||
             old.Header.Length>512 || revised.Header.Length>512 ||
             old.Title.Length>256 || revised.Title.Length>256)
             return null;
@@ -1852,7 +1859,7 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(markers);
         var exports=Native.Value;
         if(exports?.DocumentReplacementCoalesce is null ||
-            markers.Count>384 || markers.Any(m=>m.Index<0 || m.Index>=4096 ||
+            markers.Count>8192 || markers.Any(m=>m.Index<0 ||
                 m.TextLength<0 || m.TextLength>131072 ||
                 m.Kind is not ("delete" or "add") ||
                 m.Part is null || m.Visible is null ||
@@ -1860,7 +1867,7 @@ public static class NativeCodeVersionComparer
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{markers},
             new JsonSerializerOptions{PropertyNamingPolicy=JsonNamingPolicy.CamelCase});
-        if(bytes.Length>1024*1024) return null;
+        if(bytes.Length>4*1024*1024) return null;
         var status=exports.DocumentReplacementCoalesce(bytes,(nuint)bytes.Length,out var output);
         try
         {
@@ -2081,6 +2088,9 @@ public static class NativeCodeVersionComparer
         finally{exports.AstFree(ref output);}
     }
 
+    internal const int MaxAlignedDocumentUnits = 8_192;
+    internal const int MaxAlignedDocumentLinks = 2 * MaxAlignedDocumentUnits;
+
     public static IReadOnlyList<IReadOnlyList<int?>>? AlignDocumentRows(
         IReadOnlyList<int> counts,int baseDoc,
         IReadOnlyList<DocumentRowMatch> matched,
@@ -2091,8 +2101,8 @@ public static class NativeCodeVersionComparer
         if (exports?.DocumentRowAlignment is null ||
             counts.Count is < 2 or > 3 ||
             baseDoc<0 || baseDoc>=counts.Count ||
-            counts.Any(c=>c is < 0 or > 512) ||
-            additions.Count>192 || matched.Count>1024 ||
+            counts.Any(c=>c is < 0 or > MaxAlignedDocumentUnits) ||
+            additions.Count>MaxAlignedDocumentLinks || matched.Count>MaxAlignedDocumentLinks ||
             allowedMerge.Count>18432)
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{
@@ -2298,8 +2308,8 @@ public static class NativeCodeVersionComparer
         ArgumentNullException.ThrowIfNull(revised);
         var exports=Native.Value;
         if(exports?.DocumentRawLineage is null ||
-            old.Count>512 || revised.Count>512 ||
-            old.Concat(revised).Any(x=>x.Body.Length>512 ||
+            old.Count>4_096 || revised.Count>4_096 ||
+            old.Concat(revised).Any(x=>x.Body.Length>4_096 ||
                 x.Header.Length>512 || x.Title.Length>256))
             return null;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(new{old,@new=revised},

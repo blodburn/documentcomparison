@@ -7,6 +7,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+const MAX_MARKERS: usize = 8192;
+const MAX_ENDPOINT: i32 = 10_000_000;
+// The doubled tolerance is at most 56, even for same-structure markers.
+const MAX_TOLERANCE: i32 = 56;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Marker {
@@ -40,16 +45,16 @@ pub struct Result {
 }
 
 pub fn validate(v: &Input) -> bool {
-    v.markers.len() <= 384
+    v.markers.len() <= MAX_MARKERS
         && v.markers.iter().all(|m| {
             (m.kind == "delete" || m.kind == "add")
-                && m.index < 4096
+                && m.index <= i32::MAX as usize
                 && m.text_length <= 131_072
                 && m.part.len() <= 512
                 && m.visible.len() <= 131_072
                 && [m.old_start, m.old_end, m.new_start, m.new_end]
                     .iter()
-                    .all(|&x| (-1..=1_000_000).contains(&x))
+                    .all(|&x| (-1..=MAX_ENDPOINT).contains(&x))
         })
         && v.markers
             .iter()
@@ -77,17 +82,26 @@ pub fn select(v: &Input) -> Result {
             m.kind == "delete" && m.lexical && m.old_end > m.old_start && m.new_end == m.new_start
         })
         .collect();
-    let adds: Vec<_> = v
-        .markers
-        .iter()
-        .filter(|m| {
-            m.kind == "add" && m.lexical && m.old_end == m.old_start && m.new_end > m.new_start
-        })
-        .collect();
-    let mut candidates = Vec::new();
+    let mut adds_by_part: HashMap<&str, Vec<&Marker>> = HashMap::new();
+    for a in &v.markers {
+        if a.kind == "add" && a.lexical && a.old_end == a.old_start && a.new_end > a.new_start {
+            adds_by_part.entry(&a.part).or_default().push(a);
+        }
+    }
+    for adds in adds_by_part.values_mut() {
+        adds.sort_unstable_by_key(|a| a.old_start);
+    }
+
+    let mut candidates = Vec::with_capacity(deletes.len());
     for d in deletes {
-        for a in &adds {
-            if d.part != a.part || d.visible == a.visible {
+        let Some(adds) = adds_by_part.get(d.part.as_str()) else {
+            continue;
+        };
+        let start = adds.partition_point(|a| a.old_start < d.old_start - MAX_TOLERANCE);
+        let end = adds.partition_point(|a| a.old_start <= d.old_end + MAX_TOLERANCE);
+        let mut best = None;
+        for a in &adds[start..end] {
+            if d.visible == a.visible {
                 continue;
             }
             let old_dist = span_distance(a.old_start, d.old_start, d.old_end);
@@ -101,25 +115,26 @@ pub fn select(v: &Input) -> Result {
                 continue;
             }
             let score = old_dist + new_dist - if same_struct { 4 } else { 0 };
-            candidates.push((score, d.index, a.index));
+            let key = (score, d.index, a.index);
+            if best.is_none_or(|current| key < current) {
+                best = Some(key);
+            }
+        }
+        // The original greedy loop consumes a deletion on its first
+        // candidate even when that candidate's addition is already in use.
+        // Later candidates for that deletion cannot affect the result.
+        if let Some(key) = best {
+            candidates.push(key);
         }
     }
-    candidates.sort_by_key(|&(score, d, a)| (score, d, a));
-    let mut used_d = HashSet::new();
+    candidates.sort_unstable();
     let mut used_a = HashSet::new();
-    let mut chosen = HashMap::new();
-    for (_, d, a) in candidates {
-        // Keep the original C# short-circuit mutation order: a failed
-        // used_a insertion still consumes the just-added deletion index.
-        if !used_d.insert(d) || !used_a.insert(a) {
-            continue;
+    let mut pairs = Vec::new();
+    for (_, deletion, addition) in candidates {
+        if used_a.insert(addition) {
+            pairs.push(Pair { deletion, addition });
         }
-        chosen.insert(d, a);
     }
-    let mut pairs = chosen
-        .into_iter()
-        .map(|(deletion, addition)| Pair { deletion, addition })
-        .collect::<Vec<_>>();
     pairs.sort_by_key(|x| x.deletion);
     Result { pairs }
 }
@@ -142,6 +157,25 @@ mod tests {
             new_end: new.1,
         }
     }
+    #[test]
+    fn large_sparse_corpus_preserves_pairs_above_old_index_limit() {
+        let mut markers = Vec::new();
+        for i in 0..2500 {
+            let pos = 1_100_000 + 200 * i as i32;
+            let index = 5000 + i * 2;
+            markers.push(m(index, "delete", "old", (pos, pos + 3), (pos, pos)));
+            markers.push(m(index + 1, "add", "new", (pos, pos), (pos, pos + 3)));
+        }
+        let input = Input { markers };
+        assert!(validate(&input));
+        let pairs = select(&input).pairs;
+        assert_eq!(pairs.len(), 2500);
+        for (i, pair) in pairs.iter().enumerate() {
+            assert_eq!(pair.deletion, 5000 + i * 2);
+            assert_eq!(pair.addition, 5001 + i * 2);
+        }
+    }
+
     #[test]
     fn merges_simple_replace() {
         let v = Input {

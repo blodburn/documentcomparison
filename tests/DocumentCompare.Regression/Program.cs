@@ -97,6 +97,113 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(GetRustCounter("RawPairRustMatches")>initialRaw &&
           GetRustCounter("RawPairRustUnsupported")==0,
         "production raw-input Rust ComparePair did not own article and sentence review");
+    // A real large DOCX article exercises sparse changes with supplementary
+    // characters before each edit and a whole added/removed long article.
+    var longBodyOld=Path.Combine(dir,"rust-long-body-old.docx");
+    var longBodyNew=Path.Combine(dir,"rust-long-body-new.docx");
+    static string LongBodyParagraph(int i,bool revised)
+    {
+        if(i==10) return "개인정보 제공에 "+(revised ? "보류" : "승인")+" 여부를 기록합니다.";
+        if(i==85) return "보관 기준은 "+(revised ? "종이" : "전자")+" 기록입니다.";
+        return $"검증 기록 {i:D3} 😀 관련 문서의 세부 사항을 규정된 절차와 기준으로 확인합니다.";
+    }
+    var originalLongBody=string.Concat(Enumerable.Range(0,100).Select(i=>P(LongBodyParagraph(i,false))));
+    var revisedLongBody=string.Concat(Enumerable.Range(0,100).Select(i=>P(LongBodyParagraph(i,true))));
+    var additionalBody=string.Concat(Enumerable.Range(0,72)
+        .Select(i=>P($"Equipment inventory {i:D3} contains auxiliary hardware for outdoor telemetry. 🚀")));
+    Make(longBodyOld,P("제1조(개인정보 보호)")+originalLongBody);
+    Make(longBodyNew,P("제1조(개인정보 보호)")+revisedLongBody+P("제2조(장비 목록)")+additionalBody);
+    var beforeLongReview=GetRustCounter("RawPairRustMatches");
+    var beforeLongUnsupported=GetRustCounter("RawPairRustUnsupported");
+    var beforeLongSingle=GetRustCounter("SingleUnitRustMatches");
+    var longChange=await eng.CompareAsync(new[]{longBodyOld,longBodyNew},0,"legal",true,true);
+    var changedLongArticle=longChange.Rows.Single(r=>r.Members[0]?.Number=="1");
+    Check(changedLongArticle.Members[0]!.Body.Length>2048 &&
+        changedLongArticle.Members[1]!.Body.Length>2048,
+        "long article fixture did not cross the original input limit");
+    var longBodyMarkers=changedLongArticle.Markers.Where(m=>m.Part=="body").ToArray();
+    static string LongEndpointText(ComparisonRowVm row,MarkerVm m,int doc)
+    {
+        var location=m.Endpoints.Single(e=>e.TargetDoc==doc);
+        var member=row.Members[doc]!;
+        return (member.Header+"\n"+member.Body)[location.CharStart..location.CharEnd];
+    }
+    Check(longBodyMarkers.Length==2 &&
+        longBodyMarkers.Select(m=>LongEndpointText(changedLongArticle,m,0))
+            .SequenceEqual(new[]{"승인","전자"}) &&
+        longBodyMarkers.Select(m=>LongEndpointText(changedLongArticle,m,1))
+            .SequenceEqual(new[]{"보류","종이"}) &&
+        changedLongArticle.PlacementsFor(1,"body")
+            .Select(x=>changedLongArticle.Members[1]!.Body[x.Start..x.End])
+            .SequenceEqual(new[]{"보류","종이"}),
+        "long DOCX comparison changed unchanged text or shifted UTF-16 review markers");
+    var addedArticle=longChange.Rows.Single(r=>r.Members[1]?.Number=="2");
+    var longAddedMarker=addedArticle.Markers.Single(m=>m.Part=="body");
+    Check(addedArticle.Members[0] is null && addedArticle.Members[1]!.Body.Length>2048 &&
+        longAddedMarker.Action=="추가" &&
+        LongEndpointText(addedArticle,longAddedMarker,1)==addedArticle.Members[1]!.Body,
+        "long DOCX article addition was truncated or misaligned");
+    var longReverse=await eng.CompareAsync(new[]{longBodyOld,longBodyNew},1,"legal",true,true);
+    var deletedArticle=longReverse.Rows.Single(r=>r.Members[1]?.Number=="2");
+    var longDeletedMarker=deletedArticle.Markers.Single(m=>m.Part=="body");
+    Check(longDeletedMarker.Action=="삭제" &&
+        LongEndpointText(deletedArticle,longDeletedMarker,1)==deletedArticle.Members[1]!.Body &&
+        GetRustCounter("RawPairRustMatches")==beforeLongReview+2 &&
+        GetRustCounter("SingleUnitRustMatches")==beforeLongSingle+2 &&
+        GetRustCounter("RawPairRustUnsupported")==beforeLongUnsupported,
+        "Rust was bypassed or the long DOCX article deletion was truncated");
+    Console.WriteLine("PASS PRODUCTION RUST LONG DOCX BODY CHANGES AND ADD/DELETE");
+    // A real numbered DOCX article beyond the previous 64-part shape
+    // limit. Content IDs are independent of the numbering shown in Word.
+    const int structuralPartCount=80;
+    static string ExactListLine(int number,int contentId)=>
+        $"({number}) 검수 항목 {contentId:D3} 😀 기록 보존 기준을 확인합니다.";
+    static string ExactListDocument(IEnumerable<int> ids) =>
+        P("제1조(정확한 번호 항목)")+P("이모지 😀 안내")+
+        string.Concat(ids.Select((id,index)=>P(ExactListLine(index+1,id))));
+    var exactOldIds=Enumerable.Range(1,structuralPartCount).ToArray();
+    var exactReorderIds=exactOldIds.ToArray();
+    (exactReorderIds[16],exactReorderIds[17])=(exactReorderIds[17],exactReorderIds[16]);
+    var exactInsertedIds=exactOldIds.Take(24).Append(999).Concat(exactOldIds.Skip(24));
+    var structuralPartOld=Path.Combine(dir,"rust-numbered-parts-old.docx");
+    var structuralPartMoved=Path.Combine(dir,"rust-numbered-parts-moved.docx");
+    var structuralPartInserted=Path.Combine(dir,"rust-numbered-parts-inserted.docx");
+    Make(structuralPartOld,ExactListDocument(exactOldIds));
+    Make(structuralPartMoved,ExactListDocument(exactReorderIds));
+    Make(structuralPartInserted,ExactListDocument(exactInsertedIds));
+    var beforeExactStructural=GetRustCounter("RawPairRustMatches");
+    var beforeExactUnsupported=GetRustCounter("RawPairRustUnsupported");
+    var movedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartMoved},0,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var moveMarkers=movedParts.Markers.Where(m=>m.Part=="body").ToArray();
+    Check(movedParts.Members[0]!.Body.Length>2048 && moveMarkers.Length==2 &&
+        moveMarkers.All(m=>m.StructuralNumber) &&
+        moveMarkers.Select(m=>LongEndpointText(movedParts,m,0)).SequenceEqual(new[]{"(17)","(18)"}) &&
+        moveMarkers.Select(m=>LongEndpointText(movedParts,m,1)).SequenceEqual(new[]{"(18)","(17)"}) &&
+        movedParts.DisplayMessages.Count(m=>m.Contains("항/호 순서 이동",StringComparison.Ordinal))==2,
+        "exact reordered DOCX numbered parts became text replacements or moved to invalid coordinates");
+    var insertedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartInserted},0,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var addedNumberedPart=insertedParts.Markers.Single(m=>m.Part=="body"&&!m.StructuralNumber);
+    Check(addedNumberedPart.Action=="추가" &&
+        ReferenceEquals(insertedParts.Markers.First(m=>m.Part=="body"),addedNumberedPart) &&
+        LongEndpointText(insertedParts,addedNumberedPart,0)=="" &&
+        LongEndpointText(insertedParts,addedNumberedPart,1)==ExactListLine(25,999) &&
+        insertedParts.Markers.Count(m=>m.StructuralNumber)==structuralPartCount-24,
+        "exact inserted DOCX numbered part lost its complete text or gap/renumbering");
+    var deletedParts=(await eng.CompareAsync(
+        new[]{structuralPartOld,structuralPartInserted},1,"legal",true,true))
+        .Rows.Single(r=>r.Members[0]?.Number=="1");
+    var removedNumberedPart=deletedParts.Markers.Single(m=>m.Part=="body"&&!m.StructuralNumber);
+    Check(removedNumberedPart.Action=="삭제" &&
+        LongEndpointText(deletedParts,removedNumberedPart,1)==ExactListLine(25,999) &&
+        LongEndpointText(deletedParts,removedNumberedPart,0)=="" &&
+        GetRustCounter("RawPairRustMatches")==beforeExactStructural+3 &&
+        GetRustCounter("RawPairRustUnsupported")==beforeExactUnsupported,
+        "exact removed DOCX numbered part did not stay on the raw Rust path");
+    Console.WriteLine("PASS PRODUCTION RUST EXACT REORDERED AND INSERTED NUMBERED DOCX PARTS");
     var generalBefore=Path.Combine(dir,"rust-general-old.docx");
     var generalAfter=Path.Combine(dir,"rust-general-new.docx");
     Make(generalBefore,P("Basic introductory paragraph")+P("General privacy terms"));
@@ -133,6 +240,59 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(tableResult.Rows.Count==4 &&
         GetRustCounter("TableCellRustMatches")>initialTable,
         "production moved DOCX table rows must execute Rust cell correspondence");
+    // Exercise the actual DOCX reader and Avalonia-facing comparison API
+    // beyond the old 256-cell limit with moves, a replacement, and insertion.
+    const int largeTableRows=360;
+    const int replacedTableRow=80;
+    const int oldFirstMove=17;
+    const int oldSecondMove=197;
+    static string LargeTableRow(int i,bool revised) =>
+        "<w:tr><w:tc>"+P($"키 {i:D4}")+"</w:tc><w:tc>"+
+        P(revised && i==replacedTableRow ? "완전히 수정된 혜택" : $"검토 기준 {i:D4}")+
+        "</w:tc><w:tc>"+P($"문서 근거 {i:D4}")+"</w:tc></w:tr>";
+    static string LargeTableXml(IEnumerable<int> items,bool revised)=>
+        P("Common text before table.") +
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>"+
+        string.Concat(items.Select(i=>LargeTableRow(i,revised)))+"</w:tbl>" +
+        P("Common text after table.");
+    var originalTableIds=Enumerable.Range(0,largeTableRows).ToArray();
+    var editedTableIds=originalTableIds.Append(largeTableRows).ToArray();
+    (editedTableIds[oldFirstMove],editedTableIds[oldSecondMove]) =
+        (editedTableIds[oldSecondMove],editedTableIds[oldFirstMove]);
+    var hugeTableOld=Path.Combine(dir,"rust-large-table-original.docx");
+    var hugeTableNew=Path.Combine(dir,"rust-large-table-revised.docx");
+    Make(hugeTableOld,LargeTableXml(originalTableIds,false));
+    Make(hugeTableNew,LargeTableXml(editedTableIds,true));
+    var largeCellsBefore=GetRustCounter("TableCellRustMatches");
+    var largeCellErrorsBefore=GetRustCounter("TableCellRustMismatches");
+    var largeMovementBefore=GetRustCounter("TableMovementRustMatches");
+    var largeMovementErrorsBefore=GetRustCounter("TableMovementRustMismatches");
+    var largeTableResult=await eng.CompareAsync(new[]{hugeTableOld,hugeTableNew},
+        0,"general",true,true);
+    var tableCellRows=largeTableResult.Rows.Where(r=>r.Members
+        .Any(m=>m?.Kind=="table-cell")).ToArray();
+    var newRowOnly=tableCellRows.Where(r=>r.Members[0] is null).ToArray();
+    var preservedCells=tableCellRows.Where(r=>r.Members[0]?.Kind=="table-cell").ToArray();
+    var movedTableRows=tableCellRows.Where(r=>r.DisplayMessages
+        .Any(m=>m.Contains("표 행 이동",StringComparison.Ordinal))).ToArray();
+    Check(preservedCells.Length==largeTableRows*3 &&
+        preservedCells.All(r=>r.Members[1]?.Kind=="table-cell") &&
+        preservedCells.Count(r=>r.Members[0]!.Body!=r.Members[1]!.Body)==1 &&
+        preservedCells.Single(r=>r.Members[0]!.Body!=r.Members[1]!.Body)
+            .Members[1]?.Body=="완전히 수정된 혜택" &&
+        preservedCells.Single(r=>r.Members[0]!.Body=="키 0017")
+            .Members[1]?.Number=="tbl:0:row:197:col:0" &&
+        newRowOnly.Length==3 && newRowOnly.All(r=>r.Members[1]!.Body.EndsWith("0360")) &&
+        movedTableRows.Length==oldSecondMove-oldFirstMove+1 &&
+        movedTableRows.All(r=>r.Members[0]!.Number.EndsWith(":col:0")) &&
+        GetRustCounter("TableCellRustMatches")>=largeCellsBefore+1 &&
+        GetRustCounter("TableCellRustMismatches")==largeCellErrorsBefore &&
+        GetRustCounter("TableMovementRustMatches")==largeMovementBefore+1 &&
+        GetRustCounter("TableMovementRustMismatches")==largeMovementErrorsBefore,
+        $"large real DOCX table lost structural alignment: paired={preservedCells.Length}, " +
+        $"new={newRowOnly.Length}, moved={movedTableRows.Length}, " +
+        $"native calls={GetRustCounter("TableCellRustMatches")-largeCellsBefore}");
+    Console.WriteLine("PASS PRODUCTION RUST DOCX TABLE ALIGNMENT (1080 CELLS)");
     var wordBefore=Path.Combine(dir,"rust-token-before.docx");
     var wordAfter=Path.Combine(dir,"rust-token-after.docx");
     Make(wordBefore,P("Members shall provide proof of identity and contact information."));
@@ -171,6 +331,94 @@ if (args.Length==1 && args[0]=="--smoke-native-production")
     Check(GetRustCounter("RawPairRustMatches")>0 &&
         GetRustCounter("RawPairRustUnsupported")==0,
         "production article/part comparison must be Rust-only without C# fallback");
+    // Compare three real documents beyond the old 512-unit row limit.
+    // Long identical first-article bodies must not block index-only placement.
+    const int alignedArticleCount=540;
+    var alignedIds=Enumerable.Range(1,alignedArticleCount).ToArray();
+    var alignedBase=Path.Combine(dir,"rust-row-base.txt");
+    var alignedLeft=Path.Combine(dir,"rust-row-left.txt");
+    var alignedRight=Path.Combine(dir,"rust-row-right.txt");
+    static string AlignTitleKey(int i)=>string.Concat(
+        (char)('a'+(i/676)%26),(char)('a'+(i/26)%26),(char)('a'+i%26));
+    static string AlignArticle(int i) => $"제{i}조(고유 조항 {AlignTitleKey(i)})\n" +
+        (i==1 ? new string('문',800) : $"서로 다른 조항 식별 번호 {i:D4}를 사용한다.");
+    static string AlignedSource(IEnumerable<int> ids)=>
+        string.Join("\n",ids.Select(AlignArticle));
+    File.WriteAllText(alignedBase,AlignedSource(alignedIds));
+    File.WriteAllText(alignedLeft,AlignedSource(alignedIds.Take(129)
+        .Append(9101).Concat(alignedIds.Skip(129))));
+    File.WriteAllText(alignedRight,AlignedSource(alignedIds.Take(396)
+        .Append(9102).Concat(alignedIds.Skip(396))));
+    var beforeLargeRows=GetRustCounter("RowAlignmentRustMatches");
+    var beforeLargeLineage=GetRustCounter("UnitLineageRustMatches");
+    var beforeLargeLineageMismatch=GetRustCounter("UnitLineageRustMismatches");
+    var beforeLargeRowsMismatch=GetRustCounter("RowAlignmentRustMismatches");
+    var largeRows=await eng.CompareAsync(
+        new[]{alignedLeft,alignedBase,alignedRight},1,"legal",true,true);
+    var placedLeft=largeRows.Rows[129].Members;
+    var placedRight=largeRows.Rows[397].Members;
+    Check(largeRows.Rows.Count==alignedArticleCount+2 &&
+        placedLeft[0]?.Number=="9101" && placedLeft[1] is null && placedLeft[2] is null &&
+        placedRight[0] is null && placedRight[1] is null && placedRight[2]?.Number=="9102" &&
+        largeRows.Rows.Where(r=>r.Members[1] is not null)
+            .Select(r=>r.Members[1]!.Number).SequenceEqual(alignedIds.Select(i=>i.ToString())) &&
+        GetRustCounter("RowAlignmentRustMatches")==beforeLargeRows+1 &&
+        // The C# row oracle invokes article matching a second time in
+        // shadow mode. Assert adoption and no parity errors independently.
+        GetRustCounter("UnitLineageRustMatches")>=beforeLargeLineage+2 &&
+        GetRustCounter("UnitLineageRustMismatches")==beforeLargeLineageMismatch &&
+        GetRustCounter("RowAlignmentRustMismatches")==beforeLargeRowsMismatch,
+        $"large A/B/C Rust alignment mismatch: rows={largeRows.Rows.Count}; " +
+        $"row calls={GetRustCounter("RowAlignmentRustMatches")-beforeLargeRows}; " +
+        $"lineage calls={GetRustCounter("UnitLineageRustMatches")-beforeLargeLineage}; " +
+        $"lineage errors={GetRustCounter("UnitLineageRustMismatches")-beforeLargeLineageMismatch}; " +
+        $"row errors={GetRustCounter("RowAlignmentRustMismatches")-beforeLargeRowsMismatch}");
+    Console.WriteLine("PASS PRODUCTION LARGE RUST A/B/C ROW ALIGNMENT");
+    // Export a synthetic already-compared legal article through the same
+    // public Excel entry point used by Avalonia. The bodies go beyond the
+    // old matching limit; the worksheet must retain right-hand row order.
+    const int largeItemCount=2_200;
+    static string Provision(int i)=>$"({i}) 계약 조항 {i:D5} 😀";
+    var largeIds=Enumerable.Range(1,largeItemCount).ToArray();
+    var largeXlsx=Path.Combine(dir,"rust-large-exact-lineage.xlsx");
+    var exactBefore=GetRustCounter("WholeMatchRustParityMatches");
+    await eng.ExportExcelAsync(new ComparisonResultVm
+    {
+        Names=new() {"Old","New"},
+        ComparedPairs=new() {new() {Left=0,Right=1,Label="A↔B"}},
+        Rows=new()
+        {
+            new()
+            {
+                Id=1,
+                Members=new()
+                {
+                    new() {Kind="article",Header="제1조(검수)",Body=string.Join("\n",
+                        largeIds.Select(Provision))},
+                    new() {Kind="article",Header="제1조(검수)",Body=string.Join("\n",
+                        largeIds.Reverse().Where(i=>i!=117 && i!=2_010).Select(Provision))}
+                }
+            }
+        }
+    },largeXlsx);
+    using(var largeZip=ZipFile.OpenRead(largeXlsx))
+    using(var sheet=largeZip.GetEntry("xl/worksheets/sheet1.xml")!.Open())
+    {
+        XNamespace sx="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var bodyRows=XDocument.Load(sheet).Descendants(sx+"row").Skip(2)
+            .Select(row=>row.Elements(sx+"c").Take(2)
+                .Select(cell=>string.Concat(cell.Descendants(sx+"t").Select(t=>t.Value))).ToArray())
+            .ToArray();
+        var expectedOrder=new[]{117,2_010}.Concat(largeIds.Reverse()
+            .Where(i=>i!=117 && i!=2_010)).Select(Provision);
+        Check(bodyRows.Length==largeItemCount && bodyRows.All(cells=>cells.Length==2) &&
+            bodyRows.Select(cells=>cells[0]).SequenceEqual(expectedOrder) &&
+            bodyRows.Take(2).All(cells=>cells[1].Length==0) &&
+            bodyRows.Skip(2).All(cells=>cells[0]==cells[1]) &&
+            GetRustCounter("WholeMatchRustParityMatches")==exactBefore+1,
+            "large Excel export must preserve exact Rust pairing, deletion placement, and order");
+    }
+    Console.WriteLine("PASS PRODUCTION 2200-PART RUST EXCEL ALIGNMENT");
     Console.WriteLine("PASS PRODUCTION RUST-FIRST ITEM, LINEAGE, TABLE, TOKEN, SCORE, KOREAN DP, SENTENCE AND REVIEW SEGMENTS");
     return;
 }
@@ -3228,6 +3476,8 @@ if (NativeCodeVersionComparer.IsAvailable)
         "① First.  ② Second.  ③ Third",
         "Intro text\r\n\uFEFF① Part\r\n\u200C② Part",
     };
+    samples.Add("소개😀\r\n"+string.Concat(Enumerable.Range(1,4500)
+        .Select(i=>$"{i}. 개정 조항과 설명이 포함된 긴 항목입니다. 😀 test\r\n")));
     var rand=new Random(20261022);
     string[] structuralLabels={"①","②","③","(1)","(2)","(3)","가.","나.","다.","1.","2.","3.","(a)","(b)","(i)","(ii)","(iii)","a.","b.","c."};
     string[] cores={"동의없이","동의 없이","개인정보 보호","Article 8 (1)","개인정보 처리","영업비밀","새로운 내용", "정기감사", "😀 개인정보","고객","제2조"};
@@ -3327,6 +3577,8 @@ if(NativeCodeVersionComparer.IsAvailable)
     }
     hierarchyCases.Add(string.Join("\n",Enumerable.Range(0,320)
         .Select(i=>$"① 항목 {i:D3}")));
+    hierarchyCases.Add("① 상위 항목\n"+string.Join("\n",Enumerable.Range(1,4500)
+        .Select(i=>$"{i}. 하위 항목")));
     foreach(var content in hierarchyCases)
     {
         var parts=parser.Invoke(null,new object[]{content})!;
@@ -3350,11 +3602,13 @@ if(NativeCodeVersionComparer.IsAvailable)
             var parent=(int)t.GetProperty("Parent")!.GetValue(left)!;
             var family=(string)t.GetProperty("Family")!.GetValue(left)!;
             var ordinal=(int?)ordinalMethod.Invoke(null,new object[]{parts,i});
-            Check(idx==right.Index && level==right.Level &&
-                  parent==right.Parent && family==right.Family &&
-                  ordinal==right.Ordinal && left.Equals(live[i]),
-                "Rust hierarchy differs from C#: "+System.Text.Json.JsonSerializer.Serialize(
-                    new{content,structuralCaseLabels,index=i,idx,level,parent,family,ordinal,rust=right}));
+            if(idx!=right.Index || level!=right.Level ||
+               parent!=right.Parent || family!=right.Family ||
+               ordinal!=right.Ordinal || !left.Equals(live[i]))
+                throw new InvalidOperationException("Rust hierarchy differs from C#: "+
+                    System.Text.Json.JsonSerializer.Serialize(
+                        new{index=i,idx,level,parent,family,ordinal,rust=right,
+                            label=structuralCaseLabels[i]}));
         }
     }
     Check((long)matchProperty.GetValue(null)!-startingMatches==hierarchyCases.Count &&
@@ -5284,6 +5538,24 @@ if (NativeCodeVersionComparer.IsAvailable)
             reference.Zip(rust).All(x=>Same(x.First,x.Second)),
             "Rust replacement coalescing changed final marker sequence "+trial);
     }
+    var largeInput=(System.Collections.IList)Activator.CreateInstance(listType)!;
+    const int largePairCount=2100;
+    for(var k=0;k<largePairCount;k++)
+    {
+        var pos=1_100_000+k*200;
+        largeInput.Add(markerDel.Invoke(null,new object[]{
+            "A↔B",0,0,1,"이전",pos,pos+3,pos,"body",k,k}));
+        largeInput.Add(markerAdd.Invoke(null,new object[]{
+            "A↔B",0,0,1,"이후",pos,pos,pos+3,"body",k,k}));
+    }
+    var largeReference=((System.Collections.IEnumerable)original.Invoke(null,
+        new object[]{largeInput,0,1})!).Cast<object>().ToArray();
+    var largeRust=((System.Collections.IEnumerable)active.Invoke(null,
+        new object[]{largeInput,0,1})!).Cast<object>().ToArray();
+    Check(largeReference.Length==largePairCount && largeRust.Length==largePairCount &&
+        largeReference.Zip(largeRust).All(x=>Same(x.First,x.Second)),
+        "Rust replacement coalescing must preserve parity above 4096 markers");
+    corpusSize++;
     var afterMatch=(long)matches.GetValue(null)!;
     var afterMismatch=(long)mismatches.GetValue(null)!;
     Check(afterMatch-beforeMatch==corpusSize &&

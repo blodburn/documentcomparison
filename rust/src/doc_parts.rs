@@ -8,8 +8,8 @@ use unicode_general_category::{GeneralCategory as Category, get_general_category
 
 const CIRCLED: &str = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
 const KOREAN: &str = "가나다라마바사아자차카타파하";
-const MAX_UTF16: usize = 131_072;
-const MAX_PARTS: usize = 4096;
+pub(crate) const MAX_UTF16: usize = 524_288;
+const MAX_PARTS: usize = 8192;
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[\t\p{Zs}\p{Cf}]*(?P<label>(?:[①-⑳]|\(\p{Nd}+\)|\([A-Za-z]\)|\([IVXLCDMivxlcdm]{2,}\)|\p{Nd}+[.)]|[가-하A-Za-z][.)]))(?P<ws>[\t\p{Zs}]+)").unwrap()
@@ -37,9 +37,6 @@ pub struct Result {
 
 fn length_utf16(text: &str) -> usize {
     text.encode_utf16().count()
-}
-fn utf16_offset(text: &str, byte: usize) -> usize {
-    length_utf16(&text[..byte])
 }
 fn is_whitespace(ch: char) -> bool {
     ch.is_whitespace() || ch == '\u{0085}'
@@ -167,7 +164,15 @@ fn group<'a>(caps: &'a Captures<'_>, name: &str) -> regex::Match<'a> {
 }
 
 fn recover_boundaries(text: &str) -> String {
-    let mut chars: Vec<char> = text.chars().collect();
+    let (mut bytes, mut chars): (Vec<_>, Vec<_>) = text.char_indices().unzip();
+    bytes.push(text.len());
+    let scalar = |byte| {
+        bytes
+            .binary_search(&byte)
+            .expect("regex must use scalar boundaries")
+    };
+    let mut line_start_byte = 0;
+    let mut scanned_byte = 0;
     let mut groups: BTreeMap<usize, Vec<Candidate>> = BTreeMap::new();
     for caps in EMBED.captures_iter(text) {
         let gap = group(&caps, "gap");
@@ -184,12 +189,13 @@ fn recover_boundaries(text: &str) -> String {
         let Some((family, ordinal)) = enum_key(label.as_str()) else {
             continue;
         };
-        let before_gap = &text[..gap.start()];
-        let line_start = before_gap.rfind('\n').map_or(0, |idx| idx + 1);
-        let line_start = text[..line_start].chars().count();
-        let at_line_start = text[..gap.start()].chars().count() == line_start;
-        let boundary =
-            (!at_line_start && !gap.is_empty()).then(|| text[..gap.end()].chars().count() - 1);
+        if let Some(newline) = text[scanned_byte..gap.start()].rfind('\n') {
+            line_start_byte = scanned_byte + newline + 1;
+        }
+        scanned_byte = gap.start();
+        let line_start = scalar(line_start_byte);
+        let at_line_start = gap.start() == line_start_byte;
+        let boundary = (!at_line_start && !gap.is_empty()).then(|| scalar(gap.end()) - 1);
         if let Some(pos) = boundary
             && gap.as_str().chars().count() >= 2
         {
@@ -284,14 +290,51 @@ fn trim_segment(text: &str, start: usize, end: usize) -> (usize, usize) {
     (st, en)
 }
 
-fn make_part(text: &str, label: &str, st: usize, en: usize, cs: usize, ce: usize) -> Part {
-    Part {
-        label: label.to_string(),
-        start: utf16_offset(text, st),
-        end: utf16_offset(text, en),
-        core_start: utf16_offset(text, cs),
-        core_end: utf16_offset(text, ce),
-        core: text[cs..ce].to_owned(),
+struct SourceOffsets<'a> {
+    text: &'a str,
+    bytes: Vec<usize>,
+    utf16: Vec<usize>,
+}
+
+impl<'a> SourceOffsets<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut bytes = Vec::new();
+        let mut utf16 = Vec::new();
+        let mut units = 0;
+        for (byte, ch) in text.char_indices() {
+            bytes.push(byte);
+            utf16.push(units);
+            units += ch.len_utf16();
+        }
+        bytes.push(text.len());
+        utf16.push(units);
+        Self { text, bytes, utf16 }
+    }
+
+    fn offset(&self, byte: usize) -> usize {
+        let scalar = self
+            .bytes
+            .binary_search(&byte)
+            .expect("source scalar boundary");
+        self.utf16[scalar]
+    }
+
+    fn part(
+        &self,
+        label: &str,
+        start: usize,
+        end: usize,
+        core_start: usize,
+        core_end: usize,
+    ) -> Part {
+        Part {
+            label: label.to_string(),
+            start: self.offset(start),
+            end: self.offset(end),
+            core_start: self.offset(core_start),
+            core_end: self.offset(core_end),
+            core: self.text[core_start..core_end].to_owned(),
+        }
     }
 }
 
@@ -308,15 +351,14 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
     // Map scan byte offsets through scalar indices before indexing source.
     let mut scan_bytes: Vec<usize> = scan.char_indices().map(|(i, _)| i).collect();
     scan_bytes.push(scan.len());
-    let mut source_bytes: Vec<usize> = source.char_indices().map(|(i, _)| i).collect();
-    source_bytes.push(source.len());
+    let source_offsets = SourceOffsets::new(&source);
     let original_byte = |scan_byte: usize| -> usize {
         let idx = scan_bytes
             .binary_search(&scan_byte)
             .expect("regex match indices must be UTF-8 char boundaries");
-        source_bytes[idx]
+        source_offsets.bytes[idx]
     };
-    let matches: Vec<_> = ITEM.captures_iter(&scan).collect();
+    let matches: Vec<_> = ITEM.captures_iter(&scan).take(MAX_PARTS + 1).collect();
     if matches.len() > MAX_PARTS {
         return Err("too many structured parts");
     }
@@ -324,7 +366,7 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
         let (st, en) = trim_segment(&source, 0, source.len());
         return Ok(Result {
             parts: if en > st {
-                vec![make_part(&source, "본문", st, en, st, en)]
+                vec![source_offsets.part("본문", st, en, st, en)]
             } else {
                 Vec::new()
             },
@@ -335,7 +377,7 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
     if first.start() > 0 {
         let (st, en) = trim_segment(&source, 0, original_byte(first.start()));
         if en > st {
-            result.push(make_part(&source, "본문", st, en, st, en));
+            result.push(source_offsets.part("본문", st, en, st, en));
         }
     }
     for (i, m) in matches.iter().enumerate() {
@@ -348,14 +390,7 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
             source.len()
         };
         let (core_start, core_end) = trim_segment(&source, original_byte(whole.end()), seg_end);
-        result.push(make_part(
-            &source,
-            label.as_str(),
-            seg_start,
-            seg_end,
-            core_start,
-            core_end,
-        ));
+        result.push(source_offsets.part(label.as_str(), seg_start, seg_end, core_start, core_end));
     }
     Ok(Result { parts: result })
 }
@@ -363,6 +398,38 @@ pub fn parse_parts(text: &str) -> std::result::Result<Result, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hierarchy_keeps_parent_links_past_the_old_limit() {
+        let mut labels = vec!["본문".to_string(), "①".to_string()];
+        labels.extend((1..=4500).map(|i| format!("{i}.")));
+        let result = hierarchy(&labels).unwrap();
+        let node = &result.nodes[4501];
+        assert_eq!((node.index, node.level, node.parent), (4501, 2, 1));
+        assert_eq!(node.ordinal, Some(4500));
+    }
+
+    #[test]
+    fn large_mixed_script_parts_keep_utf16_coordinates() {
+        use std::fmt::Write;
+        let mut source = String::from("소개😀\r\n");
+        let mut start = 5;
+        let mut last_start = start;
+        for i in 1..=4500 {
+            last_start = start;
+            let line = format!("{i}. 개정 조항과 설명이 포함된 긴 항목입니다. 😀 test\n");
+            start += line.encode_utf16().count();
+            let line = line.trim_end_matches('\n');
+            write!(&mut source, "{line}\r\n").unwrap();
+        }
+        assert!(start > 131_072);
+        let parsed = parse_parts(&source).unwrap();
+        assert_eq!(parsed.parts.len(), 4501);
+        assert_eq!(parsed.parts[1].start, 5);
+        assert_eq!(parsed.parts[4500].label, "4500.");
+        assert_eq!(parsed.parts[4500].start, last_start);
+        assert_eq!(parsed.parts[4500].core_end, start - 1);
+    }
+
     #[test]
     fn simple_circled() {
         let text = "① 동의 없이 처리한다.\n② 다른 목적이 있다.";
@@ -510,7 +577,7 @@ fn number_ordinal(label: &str) -> Option<usize> {
 }
 
 pub fn hierarchy(labels: &[String]) -> std::result::Result<HierarchyResult, &'static str> {
-    if labels.len() > 4096 || labels.iter().any(|s| s.encode_utf16().count() > 128) {
+    if labels.len() > MAX_PARTS + 1 || labels.iter().any(|s| s.encode_utf16().count() > 128) {
         return Err("too many labels");
     }
     let mut nodes: Vec<HierarchyNode> = Vec::with_capacity(labels.len());
