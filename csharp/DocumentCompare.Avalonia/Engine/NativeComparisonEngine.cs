@@ -98,9 +98,16 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         }
     }
 
-    public async Task<ComparisonResultVm> CompareAsync(
+    public Task<ComparisonResultVm> CompareAsync(
         IReadOnlyList<string> paths, int baseIndex, string mode, bool includeAC, bool includePunctuation,
-        CancellationToken cancellationToken = default, IProgress<int>? progress = null)
+        CancellationToken cancellationToken = default, IProgress<int>? progress = null) =>
+        CompareWithPdfReviewAsync(paths, baseIndex, mode, includeAC, includePunctuation,
+            cancellationToken, progress, null);
+
+    internal async Task<ComparisonResultVm> CompareWithPdfReviewAsync(
+        IReadOnlyList<string> paths, int baseIndex, string mode, bool includeAC, bool includePunctuation,
+        CancellationToken cancellationToken, IProgress<int>? progress,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review)
     {
         if (paths.Count is < 2 or > 3) throw new ArgumentException("문서는 2개 또는 3개여야 합니다.", nameof(paths));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -115,7 +122,7 @@ public sealed class NativeComparisonEngine : IComparisonEngine
             {
                 linked.Token.ThrowIfCancellationRequested();
                 var before = CaptureSourceFileState(paths[i]);
-                texts.Add(await NativeDocumentReader.ReadAsync(paths[i], linked.Token));
+                texts.Add(await NativeDocumentReader.ReadWithPdfReviewAsync(paths[i], linked.Token, review));
                 // The legacy plain-text DOCX reader is useful for non-table documents, but
                 // destroys cell boundaries. Never use it for the table comparison path.
                 structuredDocuments.Add(Path.GetExtension(paths[i]).Equals(".docx", StringComparison.OrdinalIgnoreCase)
@@ -163,6 +170,9 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 Rows = rows,
                 UnitCounts = docs.Select(x => x.Count).ToList(),
                 SourceFiles = sourceFiles,
+                PdfSourceTexts = Enumerable.Range(0, paths.Count)
+                    .Where(i => Path.GetExtension(paths[i]).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(i => i, i => texts[i]),
                 ComparedPairs = BuildDisplayPairs(paths.Count, includeAC)
             };
         }
