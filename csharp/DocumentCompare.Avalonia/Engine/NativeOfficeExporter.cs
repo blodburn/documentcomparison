@@ -95,8 +95,18 @@ internal static class NativeOfficeExporter
         // silently combine different file versions.
         var originalState = NativeComparisonEngine.CaptureSourceFileState(originalPath);
         var revisedState = NativeComparisonEngine.CaptureSourceFileState(revisedPath);
-        var oldText = await NativeDocumentReader.ReadAsync(originalPath, cancellationToken);
-        var newText = await NativeDocumentReader.ReadAsync(revisedPath, cancellationToken);
+        async Task<string> ReadComparedText(string path, int index)
+        {
+            if (comparisonResult is not null &&
+                index >= 0 && index < comparisonResult.SourceFiles.Count &&
+                string.Equals(Path.GetFullPath(path), comparisonResult.SourceFiles[index].Path,
+                    StringComparison.OrdinalIgnoreCase) &&
+                comparisonResult.PdfSourceTexts.TryGetValue(index, out var approved))
+                return approved;
+            return await NativeDocumentReader.ReadAsync(path, cancellationToken);
+        }
+        var oldText = await ReadComparedText(originalPath, originalDocumentIndex);
+        var newText = await ReadComparedText(revisedPath, revisedDocumentIndex);
         EnsureSourceStateStillMatches(originalState);
         EnsureSourceStateStillMatches(revisedState);
         EnsureComparisonSourcesStillMatch(comparisonResult, originalDocumentIndex, revisedDocumentIndex);
