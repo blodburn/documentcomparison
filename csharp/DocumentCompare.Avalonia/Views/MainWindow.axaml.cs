@@ -257,7 +257,7 @@ public partial class MainWindow : Window
             Title = L($"문서 {(char)('A' + docIndex)} 선택", $"Select document {(char)('A' + docIndex)}"),
             FileTypeFilter = new[]
             {
-                new FilePickerFileType(L("지원 문서", "Supported documents")) { Patterns = new[] { "*.docx", "*.txt" } }
+                new FilePickerFileType(L("지원 문서", "Supported documents")) { Patterns = new[] { "*.docx", "*.txt", "*.pdf" } }
             }
         });
         if (files.Count > 0 && files[0].TryGetLocalPath() is string path)
@@ -304,7 +304,7 @@ public partial class MainWindow : Window
             .FirstOrDefault(IsSupported);
         if (string.IsNullOrWhiteSpace(path))
         {
-            StatusText.Text = L("DOCX 또는 TXT 파일만 사용할 수 있습니다.", "Only DOCX or TXT files are supported.");
+            StatusText.Text = L("DOCX, TXT 또는 PDF 파일만 사용할 수 있습니다.", "Only DOCX, TXT or PDF files are supported.");
             return;
         }
         SetDocumentPath(docIndex, path, L($"문서 {label} 배치 완료", $"Document {label} loaded"));
@@ -325,7 +325,7 @@ public partial class MainWindow : Window
     {
         if (!IsSupported(path))
         {
-            StatusText.Text = L("DOCX 또는 TXT 파일만 사용할 수 있습니다.", "Only DOCX or TXT files are supported.");
+            StatusText.Text = L("DOCX, TXT 또는 PDF 파일만 사용할 수 있습니다.", "Only DOCX, TXT or PDF files are supported.");
             return;
         }
         if (!string.Equals(_selectedPaths[docIndex], path, StringComparison.OrdinalIgnoreCase))
@@ -365,7 +365,8 @@ public partial class MainWindow : Window
 
     private static bool IsSupported(string path) =>
         string.Equals(Path.GetExtension(path), ".docx", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase);
+        string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
 
     private int SelectedDocumentCount() => _selectedPaths.Count(x => !string.IsNullOrWhiteSpace(x));
 
