@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using TesseractOCR;
+using OcrEngine = TesseractOCR.Engine;
 using TesseractOCR.Enums;
 
 namespace DocumentCompare.Avalonia.Engine;
@@ -34,7 +34,7 @@ internal static class NativePdfReader
         var bytes = File.ReadAllBytes(path);
         var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
         IntPtr document = IntPtr.Zero;
-        Engine? ocr = null;
+        OcrEngine? ocr = null;
         string? models = null;
         try
         {
@@ -71,7 +71,7 @@ internal static class NativePdfReader
                         if (ocr is null)
                         {
                             models = ExtractModels();
-                            ocr = new Engine(models, "kor+eng", EngineMode.LstmOnly);
+                            ocr = new OcrEngine(models, "kor+eng", EngineMode.LstmOnly);
                         }
                         using var image = TesseractOCR.Pix.Image.LoadFromMemory(RenderBmp(page));
                         using var recognized = ocr.Process(image);
