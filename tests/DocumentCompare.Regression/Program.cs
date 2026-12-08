@@ -131,6 +131,47 @@ if (OperatingSystem.IsWindows() && !args.Contains("--smoke-native-production"))
     var pdfComparison=await eng.CompareAsync(new[]{digitalPdf,scannedPdf},0,"general",true,true);
     Check(pdfComparison.Rows.Count>0 && pdfComparison.Names.Count==2,
         "PDF inputs must reach the existing comparison engine");
+    // Exercise the real UI review seam without requiring an interactive window.
+    // The callback replaces OCR output; the comparison and export must use
+    // exactly the approved text, not a second optical recognition.
+    var reviewMethod=typeof(NativeComparisonEngine).GetMethod("CompareWithPdfReviewAsync",
+        BindingFlags.Instance|BindingFlags.NonPublic)!;
+    var callbackType=reviewMethod.GetParameters()[7].ParameterType;
+    var callbackArgs=callbackType.GenericTypeArguments;
+    var pageParameter=System.Linq.Expressions.Expression.Parameter(callbackArgs[0],"page");
+    var cancelParameter=System.Linq.Expressions.Expression.Parameter(callbackArgs[1],"token");
+    const string corrected="CONTRACT PAYMENT\nREVIEWED CORRECTION";
+    var reviewCallback=System.Linq.Expressions.Expression.Lambda(callbackType,
+        System.Linq.Expressions.Expression.Constant(Task.FromResult<string?>(corrected)),
+        pageParameter,cancelParameter).Compile();
+    var approvedComparison=await (Task<ComparisonResultVm>)reviewMethod.Invoke(eng,
+        new object?[]{new[]{digitalPdf,scannedPdf},0,"general",true,true,
+            CancellationToken.None,null,reviewCallback})!;
+    var approvedTexts=(Dictionary<int,string>)typeof(ComparisonResultVm)
+        .GetProperty("PdfSourceTexts",BindingFlags.Instance|BindingFlags.NonPublic)!
+        .GetValue(approvedComparison)!;
+    Check(approvedTexts[1]==corrected &&
+        approvedComparison.Rows.Any(row=>row.Members.Any(m=>m?.Text.Contains("REVIEWED CORRECTION")==true)),
+        "OCR correction must reach the comparison result");
+    var approvedWord=Path.Combine(dir,"reviewed-pdf-output.docx");
+    await eng.ExportWordAsync(digitalPdf,scannedPdf,approvedWord,"OCR reviewer",true,
+        CancellationToken.None,approvedComparison,0,1);
+    Check(string.Concat(Doc(approvedWord).Descendants(w+"t").Select(x=>x.Value))
+        .Contains("REVIEWED CORRECTION",StringComparison.Ordinal),
+        "Word export must preserve approved OCR text");
+    var cancelReview=System.Linq.Expressions.Expression.Lambda(callbackType,
+        System.Linq.Expressions.Expression.Constant(Task.FromResult<string?>(null)),
+        pageParameter,cancelParameter).Compile();
+    var reviewCanceled=false;
+    try
+    {
+        _=await (Task<ComparisonResultVm>)reviewMethod.Invoke(eng,
+            new object?[]{new[]{digitalPdf,scannedPdf},0,"general",true,true,
+                CancellationToken.None,null,cancelReview})!;
+    }
+    catch(OperationCanceledException) { reviewCanceled=true; }
+    Check(reviewCanceled,"OCR review cancellation must cancel the comparison");
+    Console.WriteLine("PASS PDF OCR REVIEW APPROVAL, EXPORT AND CANCELLATION");
     var corruptPdf=Path.Combine(dir,"corrupt-input.pdf");
     File.WriteAllText(corruptPdf,"not a PDF");
     var corruptRejected=false;
