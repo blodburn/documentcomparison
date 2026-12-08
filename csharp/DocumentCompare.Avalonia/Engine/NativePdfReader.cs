@@ -5,6 +5,9 @@ using TesseractOCR.Enums;
 
 namespace DocumentCompare.Avalonia.Engine;
 
+internal sealed record PdfOcrReviewPage(string FileName, int PageNumber, int PageCount,
+    byte[] PreviewBmp, string Text, float Confidence);
+
 // PDFium is not thread-safe. Serialize its calls across documents and never
 // retain a page or a bitmap after the owning document is disposed.
 internal static class NativePdfReader
@@ -17,17 +20,19 @@ internal static class NativePdfReader
     private const int MaxDimension = 6000;
     private const int MaxPixels = 24_000_000;
 
-    internal static async Task<string> ReadAsync(string path, CancellationToken token)
+    internal static async Task<string> ReadAsync(string path, CancellationToken token,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review = null)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            return await Task.Run(() => Read(path, token), token).ConfigureAwait(false);
+            return await Task.Run(() => Read(path, token, review), token).ConfigureAwait(false);
         }
         finally { Gate.Release(); }
     }
 
-    private static string Read(string path, CancellationToken token)
+    private static string Read(string path, CancellationToken token,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review)
     {
         token.ThrowIfCancellationRequested();
         if (!_initialized) { Pdf.Init(); _initialized = true; }
@@ -73,14 +78,26 @@ internal static class NativePdfReader
                             models = ExtractModels();
                             ocr = new OcrEngine(models, "kor+eng", EngineMode.LstmOnly);
                         }
-                        using var image = TesseractOCR.Pix.Image.LoadFromMemory(RenderBmp(page));
+                        var raster = RenderBmp(page);
+                        using var image = TesseractOCR.Pix.Image.LoadFromMemory(raster);
                         using var recognized = ocr.Process(image);
                         value = recognized.Text ?? string.Empty;
                         token.ThrowIfCancellationRequested();
-                        // Never silently report unrecognized scan content as
-                        // deleted. A blank scanned image also needs review.
-                        if (string.IsNullOrWhiteSpace(value) || recognized.MeanConfidence < 0.55f)
+                        var confidence = recognized.MeanConfidence;
+                        if (review is not null)
+                        {
+                            // Every optical result is explicitly reviewed, including low
+                            // confidence pages. The dialog owns no PDFium handles.
+                            value = review(new PdfOcrReviewPage(Path.GetFileName(path), i + 1,
+                                count, raster, value, confidence), token).GetAwaiter().GetResult()
+                                ?? throw new OperationCanceledException("OCR 검수가 취소되었습니다.");
+                            token.ThrowIfCancellationRequested();
+                        }
+                        else if (string.IsNullOrWhiteSpace(value) || confidence < 0.55f)
+                        {
+                            // The unattended API must never turn an unreadable scan into a deletion.
                             throw new InvalidDataException($"PDF {i + 1}페이지 OCR 인식 결과를 검토해야 합니다.");
+                        }
                     }
                     value = NativeDocumentReader.NormalizeNewlines(value).Trim();
                     if (text.Length + (long)value.Length + 1 > MaxDocumentChars)
