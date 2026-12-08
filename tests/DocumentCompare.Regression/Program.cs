@@ -67,6 +67,70 @@ static XDocument Doc(string path){using var z=ZipFile.OpenRead(path);using var s
 static async Task<string> Read(string path){var t=typeof(NativeComparisonEngine).Assembly.GetType("DocumentCompare.Avalonia.Engine.NativeDocumentReader")!;var m=t.GetMethod("ReadAsync",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic)!;return await (Task<string>)m.Invoke(null,new object[]{path,CancellationToken.None})!;}
 var eng=new NativeComparisonEngine();
 
+if (OperatingSystem.IsWindows() && !args.Contains("--smoke-native-production"))
+{
+    // Hand-written minimal PDF fixture: one digital-text page and one
+    // actual raster-only page. The image contains Korean and English.
+    static void WritePdfFixture(string path, bool scanned)
+    {
+        using var file = File.Create(path);
+        void Write(string value) => file.Write(Encoding.ASCII.GetBytes(value));
+        var offsets = new List<long> { 0 };
+        void Begin(int n)
+        {
+            offsets.Add(file.Position);
+            Write($"{n} 0 obj\n");
+        }
+        void End() => Write("\nendobj\n");
+        Write("%PDF-1.4\n");
+        Begin(1); Write("<< /Type /Catalog /Pages 2 0 R >>"); End();
+        Begin(2); Write("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"); End();
+        Begin(3);
+        Write(scanned
+            ? "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 110] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>"
+            : "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 110] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+        End();
+        var stream = scanned
+            ? "q 360 0 0 110 0 0 cm /Im1 Do Q"
+            : "BT /F1 20 Tf 15 65 Td (CONTRACT PAYMENT) Tj ET";
+        Begin(4); Write($"<< /Length {stream.Length} >>\nstream\n{stream}\nendstream"); End();
+        Begin(5);
+        if (scanned)
+        {
+            var raster=Convert.FromBase64String("eNrt2jGO2zgUBmAaLtwEUMoUg/AaWwzCIkXOsdgL7HYpBkMPslh18ZWUKFhfQ1xfgO64AKG375GUxNFMYsnSYIu8P9HEsaxvZOqRoiUDcDgcDofD4XA4nFmpCgAB0ADUjRDFHh9DjYsXXogNrscnLD1jvQRwyolNW4B/J4T4MexxayckNLqTFcAD/UZxk2RaaQCMx32wQd5NkS1u3YhdJssoi14ucKUFOM2UG3WGqt3iv/iOvYYDbY8gPiXhgC84wg4qkmu/o5e7sM4rXPHjfMHlE/5sZJIRgtfYSrjrSf4E35TTUPoPAP8EeTNFLnHBtsjkEto3eKh0L9fwl0Kp9O9nyfje8VBbbYpOrqH9RWM59LKBzxKlwv8G8DXIryfIrQyL0+bwWDaP5Rb/kPx3kN9MkPEVtHhlykH2tzqUdC8XEgqUfwVslyDrOfIxk+9ULp9BFtgWyv8B8DnIN1NkHQ5WK03dySdwd2m7tM8tyqXT/vdeVpdl18tm2GeHLV/msirhiPJHgLdBfisnynQQzXmQ7Uj2KNcWBllOkdMije3kI1Zc7H6DjD8MNr9uk1xMk6l0C+OGnnLGKs/k2usazlF+F+XDZdkOso4y9hssM+pBfe+mVTaUDMk4IslyjuxVlJ3E6igzud05/F3uA/h7hX+DXM+R2yjT+FznMo6iFmUc6Py97OTTLFkmmU4px1xWFlseB1evpbuP7WzmyDDI1B0zGV1LgwvJbZTPc2oDitTOOBKjnNUGtkWSD51s59QzlOmcQpVnHsnY33WUz0nu+//FPpjLOBKjnPVB6u9RLufKYdyAOtWzAjqz5nIlRJSPJsn+do58SrJs6bScy3shVJRPSW5vZ4zPYFLvLoJcPyefevlmjmx7WQH150E+kBXkY5Lh1aTzIE4AXCbTmOB0dh7EI5pkM0Mezt3g3neyxgfZuRvHVIjyuezkPy/LuzTfwJEhyTUeUa/sMN+g91UE2R46+dtl+SHNkVDe5rKTz8iul6vLcpjX6S3KbZJNPPrDvA6PKJRRlp3cXJa7uWgm27CtEJ3se9mTLMQ0uZs/Yy0k2Z6pt4d5c5I1jf9BVp1sL8uwx5oSNJ5hc0fZhJJxomtn6qf1SHYTZA6Hw+FwOBwOh8Ph/Kyhz6jxJkX4ILxe3IvKFV3+2wu5vixkkOmCtQyXYeAUr6WL3dVtLLYoewTWlzeOrohsQzuvL1v95Xl5UQzJ6UKoXFU+o0yXgctwvXPtfT6hUlI1j2QnLt65/F/kk6PbJU6j7D4KukQc6qEhczXZupG8LJls1pXrQa7gSW3s5fXycZD3eixj519FFuPaoEN4vVz2Vde+etJTrGr01fLBiSS7d7uxbOgy5bUpUI69u9EPY7mO9+qvi0Q5jkgVVHdP5PZquZX9KLoFO97n4wLZq27kpzuAftRTFsm6O1uFGyAjeUlrON2dYVsd5L0QdG/Qhq+FLDmCdpgVpPlGN+AT2SyoOvNkJpPLS3pKncmtoEe5vKR3l5lsQwvn8oIRqS0yuQpOLtOdi2uLTmbyhr7U81i+/vyNh57kY5DpzthqstWDHL4vs5r8L3RyvLe5ngwjWb2MTPcFK5piFHGmsUn/WUfeR8wGeb+WrF5S1rBiejlV3QvIUISe8hJy7N0rfx4UNBhVS+Za3/l0HGW7oA6+JzdBjiM/h8PhcDgcDofD4XA4HA6Hw+FwOJyfO/8BF1/B4Q==");
+            Write($"<< /Type /XObject /Subtype /Image /Width 720 /Height 220 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode /Length {raster.Length} >>\nstream\n");
+            file.Write(raster);
+            Write("\nendstream");
+        }
+        else Write("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        End();
+        var xref=file.Position;
+        Write("xref\n0 6\n0000000000 65535 f \n");
+        foreach(var offset in offsets.Skip(1)) Write($"{offset:D10} 00000 n \n");
+        Write($"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    }
+    var digitalPdf=Path.Combine(dir,"digital-input.pdf");
+    var scannedPdf=Path.Combine(dir,"scanned-input.pdf");
+    WritePdfFixture(digitalPdf,false);
+    WritePdfFixture(scannedPdf,true);
+    Check((await Read(digitalPdf)).Contains("CONTRACT PAYMENT",StringComparison.Ordinal),
+        "PDF native text extraction failed");
+    var recognizedPdf=await Read(scannedPdf);
+    Check(recognizedPdf.Contains("CONTRACT PAYMENT",StringComparison.OrdinalIgnoreCase) &&
+        string.Concat(recognizedPdf.Where(c=>!char.IsWhiteSpace(c))).Contains("개인정보보호",StringComparison.Ordinal),
+        "PDF raster-only Korean/English OCR failed: "+recognizedPdf);
+    var pdfComparison=await eng.CompareAsync(new[]{digitalPdf,scannedPdf},0,"general",true,true);
+    Check(pdfComparison.Rows.Count>0 && pdfComparison.Names.Count==2,
+        "PDF inputs must reach the existing comparison engine");
+    var corruptPdf=Path.Combine(dir,"corrupt-input.pdf");
+    File.WriteAllText(corruptPdf,"not a PDF");
+    var corruptRejected=false;
+    try { _=await Read(corruptPdf); } catch(InvalidDataException) { corruptRejected=true; }
+    Check(corruptRejected,"Invalid PDF must not silently produce empty text");
+    Console.WriteLine("PASS PDF TEXT AND KOREAN ENGLISH OCR INPUT");
+}
+
+
 // Production-path smoke test for the Rust-first whole matcher and the
 // Rust-first sentence review. This intentionally does not enable the
 // shadow C# verification environment used in the full regression suite.
