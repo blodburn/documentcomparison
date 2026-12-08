@@ -16,7 +16,7 @@ namespace DocumentCompare.Avalonia.Views;
 
 public partial class MainWindow : Window
 {
-    private readonly IComparisonEngine _engine = new NativeComparisonEngine();
+    private readonly NativeComparisonEngine _engine = new();
     private CancellationTokenSource? _operationCts;
     private CancellationTokenSource? _exportCts;
     private ComparisonResultVm? _result;
@@ -467,8 +467,9 @@ public partial class MainWindow : Window
         });
         try
         {
-            _result = await _engine.CompareAsync(
-                paths, baseIndex, mode, includeAc, includePunctuation, operationToken, progress);
+            _result = await _engine.CompareWithPdfReviewAsync(
+                paths, baseIndex, mode, includeAc, includePunctuation, operationToken, progress,
+                ReviewPdfPageAsync);
             progressSession.Close();
             _lastPaths = paths;
             _lastBaseIndex = baseIndex;
@@ -497,6 +498,22 @@ public partial class MainWindow : Window
             SetBusy(false);
             CompareProgress.IsVisible = false;
         }
+    }
+
+    private Task<string?> ReviewPdfPageAsync(PdfOcrReviewPage page, CancellationToken token)
+    {
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                completion.TrySetResult(await PdfOcrReviewDialog.ShowAsync(this, page, _language, token));
+            }
+            catch (OperationCanceledException) { completion.TrySetCanceled(token); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        });
+        return completion.Task;
     }
 
     private void RenderResult(ComparisonResultVm result)
