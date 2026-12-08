@@ -28,6 +28,7 @@ internal static class NativeDocumentReader
         {
             ".docx" => await Task.Run(() => ReadDocx(path, cancellationToken), cancellationToken),
             ".txt" => await Task.Run(() => ReadText(path), cancellationToken),
+            ".pdf" => await NativePdfReader.ReadAsync(path, cancellationToken),
             _ => throw new InvalidOperationException($"지원하지 않는 문서 형식입니다: {ext}")
         };
     }
