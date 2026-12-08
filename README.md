@@ -108,6 +108,17 @@ For three-document comparison, DocumentCompare evaluates the relevant document p
 
 - `.docx`
 - `.txt`
+- `.pdf` (text extraction; local Korean/English OCR for scanned pages)
+
+PDF support uses PDFium and TesseractOCR. OCR runs locally without uploading documents.
+Prepare the pinned Tesseract language data before building with `pwsh ./scripts/Prepare-OcrModels.ps1`.
+The application embeds the verified models when present; builds without them reject scanned pages with a clear error.
+The OCR build supports up to 500 pages per PDF, subject to the existing 40 MiB document size limit and extraction limits.
+Set `DOCUMENTCOMPARE_PDF_FORCE_OCR=1` before launching to force optical recognition for pages with paint objects.
+The first PDF input version compares extracted text rather than PDF graphics or exact table geometry.
+Low-confidence or empty OCR results stop comparison rather than silently marking text as deleted.
+PDFium and TesseractOCR native runtime dependencies must be available; portable single-file distribution requires independent verification.
+The embedded models are from tessdata_fast 4.1.0, Apache-2.0 licensed; the license is included as a resource.
 
 ## Build
 
