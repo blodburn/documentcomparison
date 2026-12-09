@@ -15,7 +15,7 @@ namespace DocumentCompare.Avalonia.Controls;
 
 public sealed class VersionHistoryControl : UserControl
 {
-    private readonly IComparisonEngine _engine = new NativeComparisonEngine();
+    private readonly NativeComparisonEngine _engine = new();
     private VersionHistoryProjectVm _project = new();
     private VersionSnapshotStore _snapshotStore = VersionSnapshotStore.CreateTemporary();
     private int _beforeIndex = -1;
@@ -50,7 +50,7 @@ public sealed class VersionHistoryControl : UserControl
         Margin = new Thickness(12, 0, 12, 8),
         Child = new TextBlock
         {
-            Text = "DOCX/TXT/코드 파일을 이 영역에 드롭하여 버전 추가",
+            Text = "DOCX/TXT/PDF/코드 파일을 이 영역에 드롭하여 버전 추가",
             FontSize = 11,
             Foreground = new SolidColorBrush(Color.Parse("#64748B")),
             TextWrapping = TextWrapping.Wrap,
@@ -470,7 +470,7 @@ public sealed class VersionHistoryControl : UserControl
             Title = "버전 문서 추가",
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("문서 및 코드") { Patterns = new[] { "*.docx", "*.txt", "*.rs", "*.cs", "*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.java", "*.c", "*.h", "*.cc", "*.cpp", "*.hpp", "*.go", "*.rb", "*.php", "*.swift", "*.kt", "*.sql", "*.sh", "*.ps1", "*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.html", "*.css", "*.md" } }
+                new FilePickerFileType("문서 및 코드") { Patterns = new[] { "*.docx", "*.txt", "*.pdf", "*.rs", "*.cs", "*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.java", "*.c", "*.h", "*.cc", "*.cpp", "*.hpp", "*.go", "*.rb", "*.php", "*.swift", "*.kt", "*.sql", "*.sh", "*.ps1", "*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.html", "*.css", "*.md" } }
             }
         });
         var paths = files.Select(x => x.TryGetLocalPath())
@@ -740,7 +740,7 @@ public sealed class VersionHistoryControl : UserControl
                 _changeSummary.Text = $"{waiting} 문서 선택 대기";
                 var standaloneStyleMap = VersionDocumentStyleMap.Load(displayPath);
                 var standaloneTableMap = VersionDocxTableMap.Load(displayPath);
-                var self = await _engine.CompareAsync(new[] { displayPath, displayPath }, 1, "auto", false, true, token);
+                var self = await CompareHistoryAsync(new[] { display, display }, new[] { displayPath, displayPath }, token);
                 foreach (var row in self.Rows)
                     _preview.Children.Add(new VersionPreviewRowControl(row, 1, standaloneStyleMap, null, standaloneTableMap));
                 _changes.Children.Add(Message($"현재 {role} 문서만 지정되어 있습니다. 트리에서 다른 문서를 선택하면 {waiting} 문서로 지정됩니다.", "#64748B"));
@@ -765,7 +765,7 @@ public sealed class VersionHistoryControl : UserControl
                 .ToHashSet(StringComparer.Ordinal);
             var styleMap = VersionDocumentStyleMap.Load(currentPath);
             var tableMap = VersionDocxTableMap.Load(currentPath);
-            var result = await _engine.CompareAsync(new[] { previousPath, currentPath }, 1, "auto", false, true, token);
+            var result = await CompareHistoryAsync(new[] { previous, current }, new[] { previousPath, currentPath }, token);
             var changeItems = VersionHistoryChangeSequencer.Sequence(result, formattingItems, 1);
             var contentNumbers = result.Rows.SelectMany(x => x.Markers).Select(x => x.Num).ToHashSet();
             var supplementalByRow = changeItems
@@ -791,6 +791,46 @@ public sealed class VersionHistoryControl : UserControl
             _changeSummary.Text = "버전 비교 실패";
             _changes.Children.Add(Message(ex.Message, "#C62828"));
         }
+    }
+
+    private async Task<ComparisonResultVm> CompareHistoryAsync(
+        VersionFileVm[] versions, string[] paths, CancellationToken token)
+    {
+        var approved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var version in versions)
+        {
+            var text = version.GetApprovedPdfText();
+            if (text is not null) approved[version.Sha256] = text;
+        }
+        Task<string?> Review(PdfOcrReviewPage page, CancellationToken cancellationToken)
+        {
+            var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (TopLevel.GetTopLevel(this) is not Window owner)
+                        throw new InvalidOperationException("OCR 검수 창을 열 수 없습니다.");
+                    var index = Array.FindIndex(paths, p => string.Equals(Path.GetFileName(p),
+                        page.FileName, StringComparison.OrdinalIgnoreCase));
+                    var display = index >= 0 ? page with { FileName = Path.GetFileName(versions[index].Path) } : page;
+                    completion.TrySetResult(await DocumentCompare.Avalonia.Views.PdfOcrReviewDialog.ShowAsync(
+                        owner, display, DocumentCompare.Avalonia.Localization.UiLanguage.Korean, cancellationToken));
+                }
+                catch (OperationCanceledException) { completion.TrySetCanceled(cancellationToken); }
+                catch (Exception ex) { completion.TrySetException(ex); }
+            });
+            return completion.Task;
+        }
+        var result = await _engine.CompareWithPdfHistoryAsync(paths, 1, "auto", false, true,
+            token, null, Review, approved);
+        token.ThrowIfCancellationRequested();
+        foreach (var entry in result.PdfSourceTexts)
+            if (entry.Key < versions.Length &&
+                string.Equals(result.SourceFiles[entry.Key].Sha256, versions[entry.Key].Sha256, StringComparison.OrdinalIgnoreCase))
+                versions[entry.Key].SetApprovedPdfText(entry.Value);
+        return result;
     }
 
     private async Task ShowCodeVersionsAsync(VersionFileVm display, string displayPath, CancellationToken token)
