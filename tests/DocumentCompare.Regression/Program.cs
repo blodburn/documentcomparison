@@ -2452,9 +2452,9 @@ Console.WriteLine("PASS VERSION HISTORY BEFORE/AFTER TOGGLE");
 
 // 139. Version-history file import accepts dropped DOCX/TXT paths, preserves order, and ignores duplicates/unsupported files.
 var dropTxt=Path.Combine(dir,"drop-v01.txt"); var dropDocx=Path.Combine(dir,"drop-v02.docx"); var dropUnsupported=Path.Combine(dir,"drop-ignore.bin");
-File.WriteAllText(dropTxt,"v0.1",new UTF8Encoding(false)); Make(dropDocx,P("v0.2")); File.WriteAllText(dropPdf,"not supported",new UTF8Encoding(false));
+File.WriteAllText(dropTxt,"v0.1",new UTF8Encoding(false)); Make(dropDocx,P("v0.2")); File.WriteAllText(dropUnsupported,"not supported",new UTF8Encoding(false));
 var dropProject=new VersionHistoryProjectVm();
-var dropResult=VersionFileImportPolicy.AddPaths(dropProject,new[]{dropTxt,dropDocx,dropTxt,dropPdf,Path.Combine(dir,"missing.docx")});
+var dropResult=VersionFileImportPolicy.AddPaths(dropProject,new[]{dropTxt,dropDocx,dropTxt,dropUnsupported,Path.Combine(dir,"missing.docx")});
 Check(dropResult.Added==2&&dropResult.Duplicates==1&&dropResult.Unsupported==1&&dropResult.Missing==1,"version drop import counts changed");
 Check(dropProject.Versions.Count==2&&Path.GetFileName(dropProject.Versions[0].Path)=="drop-v01.txt"&&Path.GetFileName(dropProject.Versions[1].Path)=="drop-v02.docx","version drop import order changed");
 Check(dropProject.Versions.All(x=>x.Sha256.Length==64),"version drop import did not hash added files");
