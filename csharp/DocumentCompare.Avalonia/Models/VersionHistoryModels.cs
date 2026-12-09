@@ -8,6 +8,30 @@ public sealed class VersionFileVm
     // Null for legacy path-only projects; non-null means an immutable blob was captured.
     public string? SnapshotBlobId { get; set; }
     public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
+    // Saved locally with the history project. Never apply reviewed text to
+    // a different source revision, even when its filename is identical.
+    public string? ApprovedPdfText { get; set; }
+    public string? ApprovedPdfSha256 { get; set; }
+
+    public string? GetApprovedPdfText() =>
+        Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(SnapshotBlobId) &&
+        string.Equals(SnapshotBlobId, Sha256, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(ApprovedPdfSha256, Sha256, StringComparison.OrdinalIgnoreCase) &&
+        ApprovedPdfText is { Length: > 0 and <= 4_000_000 } &&
+        !string.IsNullOrWhiteSpace(ApprovedPdfText)
+            ? ApprovedPdfText : null;
+
+    internal void SetApprovedPdfText(string text)
+    {
+        if (!Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(SnapshotBlobId) ||
+            !string.Equals(SnapshotBlobId, Sha256, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(text) || text.Length > 4_000_000)
+            return;
+        ApprovedPdfText = text;
+        ApprovedPdfSha256 = Sha256;
+    }
 }
 
 public sealed class VersionHistoryProjectVm
