@@ -642,7 +642,7 @@ public sealed class VersionHistoryControl : UserControl
                 Padding = new Thickness(10, 9),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = VersionNodeContent(_project.Versions[i], tag, isAfter)
+                Content = VersionNodeContent(_project.Versions[i], i + 1, tag, isAfter)
             };
             btn.Click += async (_, _) =>
             {
@@ -668,17 +668,28 @@ public sealed class VersionHistoryControl : UserControl
             _status.Text = "전/후 문서가 모두 지정되어 있습니다. 바꿀 문서의 전 또는 후 항목을 먼저 눌러 해제하세요.";
     }
 
-    private static Control VersionNodeContent(VersionFileVm version, string tag, bool isAfter)
+    private static Control VersionNodeContent(VersionFileVm version, int ordinal, string tag, bool isAfter)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        grid.Children.Add(new TextBlock
+        var details = new StackPanel { Spacing = 3 };
+        details.Children.Add(new TextBlock
         {
-            Text = Path.GetFileName(version.Path),
+            Text = $"V{ordinal:D2} · {Path.GetFileName(version.Path)}",
             FontSize = 11.5,
             FontWeight = tag.Length > 0 ? FontWeight.SemiBold : FontWeight.Medium,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         });
+        var state = string.IsNullOrWhiteSpace(version.SnapshotBlobId) ? "원본 경로" : "원본 보존";
+        if (version.GetApprovedPdfText() is not null) state += " · PDF 텍스트 확정";
+        details.Children.Add(new TextBlock
+        {
+            Text = $"{version.AddedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {state}",
+            FontSize = 10,
+            Foreground = Brushes.Gray,
+            TextWrapping = TextWrapping.Wrap
+        });
+        grid.Children.Add(details);
         if (!string.IsNullOrWhiteSpace(tag))
         {
             var badge = new Border
@@ -830,6 +841,7 @@ public sealed class VersionHistoryControl : UserControl
             if (entry.Key < versions.Length &&
                 string.Equals(result.SourceFiles[entry.Key].Sha256, versions[entry.Key].Sha256, StringComparison.OrdinalIgnoreCase))
                 versions[entry.Key].SetApprovedPdfText(entry.Value);
+        RefreshTree();
         return result;
     }
 
