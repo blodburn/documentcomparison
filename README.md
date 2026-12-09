@@ -39,8 +39,10 @@ It is designed for general documents as well as structured legal, policy, and re
 - Manage sequential document versions in the Version History workspace
   - Assign Before / After independently; click an assigned file again to clear that role
   - Before / After markers make the active comparison pair explicit in the version tree
-  - Add versions by file picker or by dropping DOCX/TXT/source-code files onto the Version History panel
+  - Add versions by file picker or by dropping DOCX/TXT/PDF/source-code files onto the Version History panel
   - Save and reopen `.dcv.json` version projects
+  - Preserve PDF source snapshots, capture dates, and reviewed text. Reuse previously approved text only when the source snapshot SHA-256 matches; changed files at the same path are separate versions.
+  - Reviewed PDF text is saved in the local `.dcv.json` project manifest; the original PDF bytes remain in its `.assets` sidecar. Protect both files as confidential document data.
   - Preview DOCX font/paragraph styles and table rows/cells while reviewing text, structure, and formatting changes
 - Highlight deletions with red strikethrough and additions with blue underline
 - Preserve decoration across spaces inside one changed phrase
