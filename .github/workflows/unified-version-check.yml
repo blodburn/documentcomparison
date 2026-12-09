@@ -36,6 +36,9 @@ jobs:
           cargo build --manifest-path rust/Cargo.toml --release
           if ($LASTEXITCODE -ne 0) { throw "Rust native build failed" }
           if (-not (Test-Path rust/target/release/documentcompare_core.dll)) { throw "Native Rust DLL is missing" }
+      - name: Prepare offline OCR models
+        shell: pwsh
+        run: ./scripts/Prepare-OcrModels.ps1
       - name: Run regression suite
         env:
           DOCUMENTCOMPARE_REQUIRE_NATIVE: '1'

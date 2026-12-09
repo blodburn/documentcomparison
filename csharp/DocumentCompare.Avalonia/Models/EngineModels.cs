@@ -162,6 +162,8 @@ internal sealed class ExcelAlignedPartVm
 
 public sealed class ComparisonResultVm
 {
+    // Keep exactly the reviewed PDF text for consistent Word export; never serialize it.
+    internal Dictionary<int, string> PdfSourceTexts { get; init; } = new();
     public List<string> Names { get; init; } = new();
     public int BaseIndex { get; init; }
     public List<ComparisonRowVm> Rows { get; init; } = new();

@@ -16,7 +16,7 @@ namespace DocumentCompare.Avalonia.Views;
 
 public partial class MainWindow : Window
 {
-    private readonly IComparisonEngine _engine = new NativeComparisonEngine();
+    private readonly NativeComparisonEngine _engine = new();
     private CancellationTokenSource? _operationCts;
     private CancellationTokenSource? _exportCts;
     private ComparisonResultVm? _result;
@@ -257,7 +257,7 @@ public partial class MainWindow : Window
             Title = L($"문서 {(char)('A' + docIndex)} 선택", $"Select document {(char)('A' + docIndex)}"),
             FileTypeFilter = new[]
             {
-                new FilePickerFileType(L("지원 문서", "Supported documents")) { Patterns = new[] { "*.docx", "*.txt" } }
+                new FilePickerFileType(L("지원 문서", "Supported documents")) { Patterns = new[] { "*.docx", "*.txt", "*.pdf" } }
             }
         });
         if (files.Count > 0 && files[0].TryGetLocalPath() is string path)
@@ -304,7 +304,7 @@ public partial class MainWindow : Window
             .FirstOrDefault(IsSupported);
         if (string.IsNullOrWhiteSpace(path))
         {
-            StatusText.Text = L("DOCX 또는 TXT 파일만 사용할 수 있습니다.", "Only DOCX or TXT files are supported.");
+            StatusText.Text = L("DOCX, TXT 또는 PDF 파일만 사용할 수 있습니다.", "Only DOCX, TXT or PDF files are supported.");
             return;
         }
         SetDocumentPath(docIndex, path, L($"문서 {label} 배치 완료", $"Document {label} loaded"));
@@ -325,7 +325,7 @@ public partial class MainWindow : Window
     {
         if (!IsSupported(path))
         {
-            StatusText.Text = L("DOCX 또는 TXT 파일만 사용할 수 있습니다.", "Only DOCX or TXT files are supported.");
+            StatusText.Text = L("DOCX, TXT 또는 PDF 파일만 사용할 수 있습니다.", "Only DOCX, TXT or PDF files are supported.");
             return;
         }
         if (!string.Equals(_selectedPaths[docIndex], path, StringComparison.OrdinalIgnoreCase))
@@ -365,7 +365,8 @@ public partial class MainWindow : Window
 
     private static bool IsSupported(string path) =>
         string.Equals(Path.GetExtension(path), ".docx", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase);
+        string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
 
     private int SelectedDocumentCount() => _selectedPaths.Count(x => !string.IsNullOrWhiteSpace(x));
 
@@ -466,8 +467,9 @@ public partial class MainWindow : Window
         });
         try
         {
-            _result = await _engine.CompareAsync(
-                paths, baseIndex, mode, includeAc, includePunctuation, operationToken, progress);
+            _result = await _engine.CompareWithPdfReviewAsync(
+                paths, baseIndex, mode, includeAc, includePunctuation, operationToken, progress,
+                ReviewPdfPageAsync);
             progressSession.Close();
             _lastPaths = paths;
             _lastBaseIndex = baseIndex;
@@ -496,6 +498,22 @@ public partial class MainWindow : Window
             SetBusy(false);
             CompareProgress.IsVisible = false;
         }
+    }
+
+    private Task<string?> ReviewPdfPageAsync(PdfOcrReviewPage page, CancellationToken token)
+    {
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                completion.TrySetResult(await PdfOcrReviewDialog.ShowAsync(this, page, _language, token));
+            }
+            catch (OperationCanceledException) { completion.TrySetCanceled(token); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        });
+        return completion.Task;
     }
 
     private void RenderResult(ComparisonResultVm result)

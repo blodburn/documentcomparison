@@ -16,7 +16,11 @@ internal static class NativeDocumentReader
         Encoding.GetEncoding(51949, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
     };
 
-    public static async Task<string> ReadAsync(string path, CancellationToken cancellationToken)
+    public static Task<string> ReadAsync(string path, CancellationToken cancellationToken) =>
+        ReadWithPdfReviewAsync(path, cancellationToken, null);
+
+    internal static async Task<string> ReadWithPdfReviewAsync(string path, CancellationToken cancellationToken,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review)
     {
         var info = new FileInfo(path);
         if (!info.Exists) throw new FileNotFoundException("문서를 찾을 수 없습니다.", path);
@@ -28,6 +32,7 @@ internal static class NativeDocumentReader
         {
             ".docx" => await Task.Run(() => ReadDocx(path, cancellationToken), cancellationToken),
             ".txt" => await Task.Run(() => ReadText(path), cancellationToken),
+            ".pdf" => await NativePdfReader.ReadAsync(path, cancellationToken, review),
             _ => throw new InvalidOperationException($"지원하지 않는 문서 형식입니다: {ext}")
         };
     }

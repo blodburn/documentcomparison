@@ -35,10 +35,17 @@
       LogicalName="DocumentCompare.Native.linux-x64.libdocumentcompare_core.so"
       Condition="Exists('../../rust/target/release/libdocumentcompare_core.so')" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('../../.build/ocr-models/eng.traineddata') And Exists('../../.build/ocr-models/kor.traineddata')">
+    <EmbeddedResource Include="../../.build/ocr-models/eng.traineddata" LogicalName="DocumentCompare.Ocr.eng.traineddata" />
+    <EmbeddedResource Include="../../.build/ocr-models/kor.traineddata" LogicalName="DocumentCompare.Ocr.kor.traineddata" />
+    <EmbeddedResource Include="../../.build/ocr-models/LICENSE" LogicalName="DocumentCompare.Ocr.LICENSE" />
+  </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets\DocumentCompare.ico" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="PDFiumCore" Version="157.0.8100" />
+    <PackageReference Include="TesseractOCR" Version="5.5.6" />
     <PackageReference Include="Avalonia" Version="12.1.2" ExcludeAssets="analyzers" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.2" ExcludeAssets="analyzers" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.2" ExcludeAssets="analyzers" />

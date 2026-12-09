@@ -39,8 +39,10 @@ It is designed for general documents as well as structured legal, policy, and re
 - Manage sequential document versions in the Version History workspace
   - Assign Before / After independently; click an assigned file again to clear that role
   - Before / After markers make the active comparison pair explicit in the version tree
-  - Add versions by file picker or by dropping DOCX/TXT/source-code files onto the Version History panel
+  - Add versions by file picker or by dropping DOCX/TXT/PDF/source-code files onto the Version History panel
   - Save and reopen `.dcv.json` version projects
+  - Preserve PDF source snapshots, capture dates, and reviewed text. Reuse previously approved text only when the source snapshot SHA-256 matches; changed files at the same path are separate versions.
+  - Reviewed PDF text is saved in the local `.dcv.json` project manifest; the original PDF bytes remain in its `.assets` sidecar. Protect both files as confidential document data.
   - Preview DOCX font/paragraph styles and table rows/cells while reviewing text, structure, and formatting changes
 - Highlight deletions with red strikethrough and additions with blue underline
 - Preserve decoration across spaces inside one changed phrase
@@ -108,6 +110,17 @@ For three-document comparison, DocumentCompare evaluates the relevant document p
 
 - `.docx`
 - `.txt`
+- `.pdf` (text extraction; local Korean/English OCR for scanned pages)
+
+PDF support uses PDFium and TesseractOCR. OCR runs locally without uploading documents.
+Prepare the pinned Tesseract language data before building with `pwsh ./scripts/Prepare-OcrModels.ps1`.
+The application embeds the verified models when present; builds without them reject scanned pages with a clear error.
+The OCR build supports up to 500 pages per PDF, subject to the existing 40 MiB document size limit and extraction limits.
+Set `DOCUMENTCOMPARE_PDF_FORCE_OCR=1` before launching to force optical recognition for pages with paint objects.
+The first PDF input version compares extracted text rather than PDF graphics or exact table geometry.
+Low-confidence or empty OCR results stop comparison rather than silently marking text as deleted.
+PDFium and TesseractOCR native runtime dependencies must be available; portable single-file distribution requires independent verification.
+The embedded models are from tessdata_fast 4.1.0, Apache-2.0 licensed; the license is included as a resource.
 
 ## Build
 

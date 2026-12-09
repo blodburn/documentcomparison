@@ -67,6 +67,162 @@ static XDocument Doc(string path){using var z=ZipFile.OpenRead(path);using var s
 static async Task<string> Read(string path){var t=typeof(NativeComparisonEngine).Assembly.GetType("DocumentCompare.Avalonia.Engine.NativeDocumentReader")!;var m=t.GetMethod("ReadAsync",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic)!;return await (Task<string>)m.Invoke(null,new object[]{path,CancellationToken.None})!;}
 var eng=new NativeComparisonEngine();
 
+if (OperatingSystem.IsWindows() && !args.Contains("--smoke-native-production"))
+{
+    // Hand-written minimal PDF fixture: one digital-text page and one
+    // actual raster-only page. The image contains Korean and English.
+    static void WritePdfFixture(string path, bool scanned)
+    {
+        using var file = File.Create(path);
+        void Write(string value) => file.Write(Encoding.ASCII.GetBytes(value));
+        var offsets = new List<long> { 0 };
+        void Begin(int n)
+        {
+            offsets.Add(file.Position);
+            Write($"{n} 0 obj\n");
+        }
+        void End() => Write("\nendobj\n");
+        Write("%PDF-1.4\n");
+        Begin(1); Write("<< /Type /Catalog /Pages 2 0 R >>"); End();
+        Begin(2); Write("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"); End();
+        Begin(3);
+        Write(scanned
+            ? "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 110] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>"
+            : "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 110] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+        End();
+        var stream = scanned
+            ? "q 360 0 0 110 0 0 cm /Im1 Do Q"
+            : "BT /F1 20 Tf 15 65 Td (CONTRACT PAYMENT) Tj ET";
+        Begin(4); Write($"<< /Length {stream.Length} >>\nstream\n{stream}\nendstream"); End();
+        Begin(5);
+        if (scanned)
+        {
+            // 720x220, 1-bit raster rendered from NanumGothic at 50px.
+            // Actual PNG pixels packed into a PDF FlateDecode image stream.
+            var raster=Convert.FromBase64String("eNrt2s1u4zYQB3AGPngPwbJ9gRB9gz3uoQAPfaEec1gsFaSAbtUrKVVQvYZUv4B844HgdIbUBy0jkVZWgKKYPxDHsexfZIoajSUDcDgcDofD4XA4/8tYAeAOABVAXgohS2EAOvyBTDZCHAHEHUADHT5N4/PgAEIoa6Czgpa8nVIoaFB7GWUZZSfuehmXRtlMsl6W8WmQ4U85yog1GvVJxqUG19IalHyU1aKMT1T+YGWQ8bU4KocoN/qM7x+fIp0kGdcSooxvimSgO+8Ms8J3KeGIrx1kHJd/8NEngF7Gpa/akSxGWS7KNKK4Os/wOsotwF8oHyc5hz+0V7ggbm2Si0W5ofWm7feqBxlfUivwcpIr+JPkCj7hQ78FOV+UW1pv+gd/q0TOJaCUyJ9V+PUJN2OUq0W5iuvdXcqFjOgoP9DSHO4Nmevk57jenallIsucBn+SvaKlEu71ILeLch5la+piJpuZTOJnnCBRPi/KRRwRlPNEVjVYSGVdQIsjj/I5yt2iLKPsdF1NslfBn2Snc2jxD9yQbZSt2SbruWxwluEfUsHpR+Q6yO20pzjdXsjP1uC/woVSDrLTS7K6ll+CfE7knGT7iHcLqH5EzoPcDfIzlstL+WjxYfclyDhqVOu8Wi/bXvZHoEFMZCs7GqJfwmzMowxLsk9kE2Sq/Ba6sNtHGaEz/umxhMoail6W62WaWUGmcmlNKpuwQbFuy4pkGmfI14/GTJ5GA48cQcayKk+Er5fj3PCqH2eFY5zK+PpTKIB4twXVy9X6+Qy9DCrM6HQ+44PWBPnsB/m0fh/syxC98DSX60nWvdyulU0NeS8XONbiUs6oMyC5G+Vufa0b5ZxkZWeyDjLue2vlqT5DNcpZ7IImWYzyN9PL9vd1cpfIVTRSORwW6VH3uFoej4M1tL18oiGS6XEQp8soQy+HMvKe/DIcu2s4j1UUX1G45NhNe2ovfx1k/2VFv9FRv1FDN8oI5Wm/4XXsZ0CiN8g/remRFFZOnLLH/phCq5inPZKb5J8HmfqldX3dTK7Svo5+5UHGnnGt7IZetAbXy/a7Jrkce1Hcj0b5MMrZghy6Y/pJ5G861CCscb1MM7CO8jNQfZZrZOr56RNEDb6X3a+G5rhL5DA98zjYg1wuyfQ5xd6FgjfIX4OMn1MGuUvlUy83SzKHw+FwOBwOh8PhcDgcDuednMKtohs6M7dfio+U6bpDOAW2u2yFCbJEuQgnSvtzdLhEbWQzoQs6N6c+QFYol06Gcd5fruD4hnxDPMl00lPR/d1lGS6jfIx8ItnpuVwKIQ63yCqeKN9Z1pNsH4WmSx6CZEFfsbhV9r3c2bl80zgncrur7BL5Ba7mhqevzWyUzSRn13K3fcVJHragMFdyuXkDgp1kf3+9p2R0pWCjDOM+aB+u68YxXCXalA6yA2okd+ZwJcdLHptyJjlWpBKe5jJu281yS3Ksok/QfL+W3dYDWEXj3FDl90fodpfD0Qp152f74C2jkY9HWFq5uXzLFpRjV+Biv1HGL4p5lOUtsw7f7ryTGXqOcP1/+56CQ/CuvH3vxlGc5FjYLuTtFalL+7qGRvZS9mLrpCtTOQtv/ULuG9UNeY4dowryHV223Us+JrKX0JjdZDnKOE9U+IbaTrJOZQ1uPxlS2VzP5x3lRsTmhX6Jh3Cr95GpK8LC4YN5H27Vf3md9fYyvyDfUObfl/s95QNk3Lsz2FuOh6Zse6v15ufuKMcq+hGyEwY4HA6Hw+FwOBwOh8PhcDgcDmdl/gVVKElV");
+            using (var packed = new MemoryStream(raster))
+            using (var decoded = new ZLibStream(packed, CompressionMode.Decompress))
+            using (var raw = new MemoryStream())
+            {
+                decoded.CopyTo(raw);
+                Check(raw.Length == 720 * 220 / 8, "OCR fixture raster size is invalid");
+            }
+            Write($"<< /Type /XObject /Subtype /Image /Width 720 /Height 220 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode /Length {raster.Length} >>\nstream\n");
+            file.Write(raster);
+            Write("\nendstream");
+        }
+        else Write("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        End();
+        var xref=file.Position;
+        Write("xref\n0 6\n0000000000 65535 f \n");
+        foreach(var offset in offsets.Skip(1)) Write($"{offset:D10} 00000 n \n");
+        Write($"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    }
+    var digitalPdf=Path.Combine(dir,"digital-input.pdf");
+    var scannedPdf=Path.Combine(dir,"scanned-input.pdf");
+    WritePdfFixture(digitalPdf,false);
+    WritePdfFixture(scannedPdf,true);
+    Check((await Read(digitalPdf)).Contains("CONTRACT PAYMENT",StringComparison.Ordinal),
+        "PDF native text extraction failed");
+    var recognizedPdf=await Read(scannedPdf);
+    Check(recognizedPdf.Contains("CONTRACT PAYMENT",StringComparison.OrdinalIgnoreCase) &&
+        string.Concat(recognizedPdf.Where(c=>!char.IsWhiteSpace(c))).Contains("개인정보보호",StringComparison.Ordinal),
+        "PDF raster-only Korean/English OCR failed: "+recognizedPdf);
+    var pdfComparison=await eng.CompareAsync(new[]{digitalPdf,scannedPdf},0,"general",true,true);
+    Check(pdfComparison.Rows.Count>0 && pdfComparison.Names.Count==2,
+        "PDF inputs must reach the existing comparison engine");
+    // Exercise the real UI review seam without requiring an interactive window.
+    // The callback replaces OCR output; the comparison and export must use
+    // exactly the approved text, not a second optical recognition.
+    var reviewMethod=typeof(NativeComparisonEngine).GetMethod("CompareWithPdfReviewAsync",
+        BindingFlags.Instance|BindingFlags.NonPublic)!;
+    var callbackType=reviewMethod.GetParameters()[7].ParameterType;
+    var callbackArgs=callbackType.GenericTypeArguments;
+    var pageParameter=System.Linq.Expressions.Expression.Parameter(callbackArgs[0],"page");
+    var cancelParameter=System.Linq.Expressions.Expression.Parameter(callbackArgs[1],"token");
+    const string corrected="CONTRACT PAYMENT\nREVIEWED CORRECTION";
+    var reviewCallback=System.Linq.Expressions.Expression.Lambda(callbackType,
+        System.Linq.Expressions.Expression.Constant(Task.FromResult<string?>(corrected)),
+        pageParameter,cancelParameter).Compile();
+    var approvedComparison=await (Task<ComparisonResultVm>)reviewMethod.Invoke(eng,
+        new object?[]{new[]{digitalPdf,scannedPdf},0,"general",true,true,
+            CancellationToken.None,null,reviewCallback})!;
+    var approvedTexts=(Dictionary<int,string>)typeof(ComparisonResultVm)
+        .GetProperty("PdfSourceTexts",BindingFlags.Instance|BindingFlags.NonPublic)!
+        .GetValue(approvedComparison)!;
+    Check(approvedTexts[1]==corrected &&
+        approvedComparison.Rows.Any(row=>row.Members.Any(m=>m?.Text.Contains("REVIEWED CORRECTION")==true)),
+        "OCR correction must reach the comparison result");
+    var approvedWord=Path.Combine(dir,"reviewed-pdf-output.docx");
+    await eng.ExportWordAsync(digitalPdf,scannedPdf,approvedWord,"OCR reviewer",true,
+        CancellationToken.None,approvedComparison,0,1);
+    Check(string.Concat(Doc(approvedWord).Descendants(w+"t").Select(x=>x.Value))
+        .Contains("REVIEWED CORRECTION",StringComparison.Ordinal),
+        "Word export must preserve approved OCR text");
+    var cancelReview=System.Linq.Expressions.Expression.Lambda(callbackType,
+        System.Linq.Expressions.Expression.Constant(Task.FromResult<string?>(null)),
+        pageParameter,cancelParameter).Compile();
+    var reviewCanceled=false;
+    try
+    {
+        _=await (Task<ComparisonResultVm>)reviewMethod.Invoke(eng,
+            new object?[]{new[]{digitalPdf,scannedPdf},0,"general",true,true,
+                CancellationToken.None,null,cancelReview})!;
+    }
+    catch(OperationCanceledException) { reviewCanceled=true; }
+    Check(reviewCanceled,"OCR review cancellation must cancel the comparison");
+    // PDF history must retain two distinct immutable versions from the same
+    // original path, and reopen the approved OCR text without re-recognition.
+    var pdfHistoryStore=VersionSnapshotStore.CreateTemporary();
+    var pdfHistoryProject=new VersionHistoryProjectVm { Name="PDF history" };
+    var pdfHistoryOriginal=Path.Combine(dir,"history-source.pdf");
+    File.Copy(digitalPdf,pdfHistoryOriginal);
+    Check(VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Added==1,
+        "PDF history import failed");
+    File.Copy(scannedPdf,pdfHistoryOriginal,true);
+    Check(VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Added==1 &&
+        VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Duplicates==1,
+        "PDF history must capture revised bytes and reject duplicate revisions");
+    var pdfRevision=pdfHistoryProject.Versions[1];
+    pdfRevision.ApprovedPdfText=corrected;
+    pdfRevision.ApprovedPdfSha256=pdfRevision.Sha256;
+    var pdfHistoryProjectPath=Path.Combine(dir,"pdf-history.dcv.json");
+    await VersionHistoryProjectStore.SaveAsync(pdfHistoryProject,pdfHistoryStore,pdfHistoryProjectPath);
+    pdfHistoryStore.CleanupTemporary();
+    File.Delete(pdfHistoryOriginal);
+    var pdfHistoryReopened=System.Text.Json.JsonSerializer.Deserialize<VersionHistoryProjectVm>(
+        File.ReadAllText(pdfHistoryProjectPath))!;
+    var pdfHistorySaved=VersionSnapshotStore.ForProject(pdfHistoryProjectPath);
+    var pdfHistoryPaths=pdfHistoryReopened.Versions.Select(pdfHistorySaved.Resolve).ToArray();
+    Check(pdfHistoryReopened.Versions.Count==2 &&
+        pdfHistoryReopened.Versions[1].GetApprovedPdfText()==corrected &&
+        File.ReadAllBytes(pdfHistoryPaths[0]).SequenceEqual(File.ReadAllBytes(digitalPdf)) &&
+        File.ReadAllBytes(pdfHistoryPaths[1]).SequenceEqual(File.ReadAllBytes(scannedPdf)),
+        "PDF history failed to restore source snapshots and OCR approval");
+    var pdfHistoryCompare=typeof(NativeComparisonEngine).GetMethod("CompareWithPdfHistoryAsync",
+        BindingFlags.Instance|BindingFlags.NonPublic)!;
+    var pdfHistoryApproved=new Dictionary<string,string>
+    {
+        [pdfHistoryReopened.Versions[1].Sha256]=corrected
+    };
+    var pdfHistoryResult=await (Task<ComparisonResultVm>)pdfHistoryCompare.Invoke(eng,
+        new object?[]{pdfHistoryPaths,1,"general",false,true,CancellationToken.None,null,cancelReview,pdfHistoryApproved})!;
+    Check(pdfHistoryResult.Rows.Any(row=>row.Members.Any(m=>m?.Text.Contains("REVIEWED CORRECTION")==true)),
+        "PDF history must reuse approved text instead of reopening OCR review");
+    pdfHistoryReopened.Versions[1].ApprovedPdfSha256=new string('0',64);
+    Check(pdfHistoryReopened.Versions[1].GetApprovedPdfText() is null,
+        "PDF approval for a different source hash must not be reused");
+    Console.WriteLine("PASS PDF HISTORY SNAPSHOTS, REOPEN AND OCR APPROVAL");
+    Console.WriteLine("PASS PDF OCR REVIEW APPROVAL, EXPORT AND CANCELLATION");
+    var corruptPdf=Path.Combine(dir,"corrupt-input.pdf");
+    File.WriteAllText(corruptPdf,"not a PDF");
+    var corruptRejected=false;
+    try { _=await Read(corruptPdf); } catch(InvalidDataException) { corruptRejected=true; }
+    Check(corruptRejected,"Invalid PDF must not silently produce empty text");
+    Console.WriteLine("PASS PDF TEXT AND KOREAN ENGLISH OCR INPUT");
+}
+
+
 // Production-path smoke test for the Rust-first whole matcher and the
 // Rust-first sentence review. This intentionally does not enable the
 // shadow C# verification environment used in the full regression suite.
@@ -2295,10 +2451,10 @@ var unchanged=VersionSelectionPolicy.Toggle(pair.Before,pair.After,3); Check(!un
 Console.WriteLine("PASS VERSION HISTORY BEFORE/AFTER TOGGLE");
 
 // 139. Version-history file import accepts dropped DOCX/TXT paths, preserves order, and ignores duplicates/unsupported files.
-var dropTxt=Path.Combine(dir,"drop-v01.txt"); var dropDocx=Path.Combine(dir,"drop-v02.docx"); var dropPdf=Path.Combine(dir,"drop-ignore.pdf");
-File.WriteAllText(dropTxt,"v0.1",new UTF8Encoding(false)); Make(dropDocx,P("v0.2")); File.WriteAllText(dropPdf,"not supported",new UTF8Encoding(false));
+var dropTxt=Path.Combine(dir,"drop-v01.txt"); var dropDocx=Path.Combine(dir,"drop-v02.docx"); var dropUnsupported=Path.Combine(dir,"drop-ignore.bin");
+File.WriteAllText(dropTxt,"v0.1",new UTF8Encoding(false)); Make(dropDocx,P("v0.2")); File.WriteAllText(dropUnsupported,"not supported",new UTF8Encoding(false));
 var dropProject=new VersionHistoryProjectVm();
-var dropResult=VersionFileImportPolicy.AddPaths(dropProject,new[]{dropTxt,dropDocx,dropTxt,dropPdf,Path.Combine(dir,"missing.docx")});
+var dropResult=VersionFileImportPolicy.AddPaths(dropProject,new[]{dropTxt,dropDocx,dropTxt,dropUnsupported,Path.Combine(dir,"missing.docx")});
 Check(dropResult.Added==2&&dropResult.Duplicates==1&&dropResult.Unsupported==1&&dropResult.Missing==1,"version drop import counts changed");
 Check(dropProject.Versions.Count==2&&Path.GetFileName(dropProject.Versions[0].Path)=="drop-v01.txt"&&Path.GetFileName(dropProject.Versions[1].Path)=="drop-v02.docx","version drop import order changed");
 Check(dropProject.Versions.All(x=>x.Sha256.Length==64),"version drop import did not hash added files");

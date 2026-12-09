@@ -31,6 +31,7 @@ public static class VersionFileImportPolicy
         var ext = Path.GetExtension(path);
         return ext.Equals(".docx", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase)
             || CodeExtensions.Contains(ext);
     }
 

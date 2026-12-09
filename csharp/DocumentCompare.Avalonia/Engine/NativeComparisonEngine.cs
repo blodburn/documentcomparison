@@ -98,9 +98,24 @@ public sealed class NativeComparisonEngine : IComparisonEngine
         }
     }
 
-    public async Task<ComparisonResultVm> CompareAsync(
+    public Task<ComparisonResultVm> CompareAsync(
         IReadOnlyList<string> paths, int baseIndex, string mode, bool includeAC, bool includePunctuation,
-        CancellationToken cancellationToken = default, IProgress<int>? progress = null)
+        CancellationToken cancellationToken = default, IProgress<int>? progress = null) =>
+        CompareWithPdfReviewAsync(paths, baseIndex, mode, includeAC, includePunctuation,
+            cancellationToken, progress, null);
+
+    internal Task<ComparisonResultVm> CompareWithPdfReviewAsync(
+        IReadOnlyList<string> paths, int baseIndex, string mode, bool includeAC, bool includePunctuation,
+        CancellationToken cancellationToken, IProgress<int>? progress,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review) =>
+        CompareWithPdfHistoryAsync(paths, baseIndex, mode, includeAC, includePunctuation,
+            cancellationToken, progress, review, null);
+
+    internal async Task<ComparisonResultVm> CompareWithPdfHistoryAsync(
+        IReadOnlyList<string> paths, int baseIndex, string mode, bool includeAC, bool includePunctuation,
+        CancellationToken cancellationToken, IProgress<int>? progress,
+        Func<PdfOcrReviewPage, CancellationToken, Task<string?>>? review,
+        IReadOnlyDictionary<string, string>? approvedHistory)
     {
         if (paths.Count is < 2 or > 3) throw new ArgumentException("문서는 2개 또는 3개여야 합니다.", nameof(paths));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -111,11 +126,22 @@ public sealed class NativeComparisonEngine : IComparisonEngine
             var texts = new List<string>(paths.Count);
             var structuredDocuments = new List<List<DocxComparisonBlock>?>(paths.Count);
             var sourceFiles = new List<SourceFileStateVm>(paths.Count);
+            var approved = approvedHistory is null ? null :
+                new Dictionary<string, string>(approvedHistory, StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < paths.Count; i++)
             {
                 linked.Token.ThrowIfCancellationRequested();
                 var before = CaptureSourceFileState(paths[i]);
-                texts.Add(await NativeDocumentReader.ReadAsync(paths[i], linked.Token));
+                var isPdf = Path.GetExtension(paths[i]).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+                if (isPdf && approved is not null && approved.TryGetValue(before.Sha256, out var preserved) &&
+                    preserved.Length <= 4_000_000 && !string.IsNullOrWhiteSpace(preserved))
+                    texts.Add(preserved);
+                else
+                {
+                    var content = await NativeDocumentReader.ReadWithPdfReviewAsync(paths[i], linked.Token, review);
+                    texts.Add(content);
+                    if (isPdf && approved is not null) approved[before.Sha256] = content;
+                }
                 // The legacy plain-text DOCX reader is useful for non-table documents, but
                 // destroys cell boundaries. Never use it for the table comparison path.
                 structuredDocuments.Add(Path.GetExtension(paths[i]).Equals(".docx", StringComparison.OrdinalIgnoreCase)
@@ -163,6 +189,9 @@ public sealed class NativeComparisonEngine : IComparisonEngine
                 Rows = rows,
                 UnitCounts = docs.Select(x => x.Count).ToList(),
                 SourceFiles = sourceFiles,
+                PdfSourceTexts = Enumerable.Range(0, paths.Count)
+                    .Where(i => Path.GetExtension(paths[i]).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(i => i, i => texts[i]),
                 ComparedPairs = BuildDisplayPairs(paths.Count, includeAC)
             };
         }
