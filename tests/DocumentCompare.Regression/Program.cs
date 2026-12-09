@@ -171,6 +171,48 @@ if (OperatingSystem.IsWindows() && !args.Contains("--smoke-native-production"))
     }
     catch(OperationCanceledException) { reviewCanceled=true; }
     Check(reviewCanceled,"OCR review cancellation must cancel the comparison");
+    // PDF history must retain two distinct immutable versions from the same
+    // original path, and reopen the approved OCR text without re-recognition.
+    var pdfHistoryStore=VersionSnapshotStore.CreateTemporary();
+    var pdfHistoryProject=new VersionHistoryProjectVm { Name="PDF history" };
+    var pdfHistoryOriginal=Path.Combine(dir,"history-source.pdf");
+    File.Copy(digitalPdf,pdfHistoryOriginal);
+    Check(VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Added==1,
+        "PDF history import failed");
+    File.Copy(scannedPdf,pdfHistoryOriginal,true);
+    Check(VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Added==1 &&
+        VersionFileImportPolicy.AddPaths(pdfHistoryProject,new[]{pdfHistoryOriginal},pdfHistoryStore).Duplicates==1,
+        "PDF history must capture revised bytes and reject duplicate revisions");
+    var pdfRevision=pdfHistoryProject.Versions[1];
+    pdfRevision.ApprovedPdfText=corrected;
+    pdfRevision.ApprovedPdfSha256=pdfRevision.Sha256;
+    var pdfHistoryProjectPath=Path.Combine(dir,"pdf-history.dcv.json");
+    await VersionHistoryProjectStore.SaveAsync(pdfHistoryProject,pdfHistoryStore,pdfHistoryProjectPath);
+    pdfHistoryStore.CleanupTemporary();
+    File.Delete(pdfHistoryOriginal);
+    var pdfHistoryReopened=System.Text.Json.JsonSerializer.Deserialize<VersionHistoryProjectVm>(
+        File.ReadAllText(pdfHistoryProjectPath))!;
+    var pdfHistorySaved=VersionSnapshotStore.ForProject(pdfHistoryProjectPath);
+    var pdfHistoryPaths=pdfHistoryReopened.Versions.Select(pdfHistorySaved.Resolve).ToArray();
+    Check(pdfHistoryReopened.Versions.Count==2 &&
+        pdfHistoryReopened.Versions[1].GetApprovedPdfText()==corrected &&
+        File.ReadAllBytes(pdfHistoryPaths[0]).SequenceEqual(File.ReadAllBytes(digitalPdf)) &&
+        File.ReadAllBytes(pdfHistoryPaths[1]).SequenceEqual(File.ReadAllBytes(scannedPdf)),
+        "PDF history failed to restore source snapshots and OCR approval");
+    var pdfHistoryCompare=typeof(NativeComparisonEngine).GetMethod("CompareWithPdfHistoryAsync",
+        BindingFlags.Instance|BindingFlags.NonPublic)!;
+    var pdfHistoryApproved=new Dictionary<string,string>
+    {
+        [pdfHistoryReopened.Versions[1].Sha256]=corrected
+    };
+    var pdfHistoryResult=await (Task<ComparisonResultVm>)pdfHistoryCompare.Invoke(eng,
+        new object?[]{pdfHistoryPaths,1,"general",false,true,CancellationToken.None,null,cancelReview,pdfHistoryApproved})!;
+    Check(pdfHistoryResult.Rows.Any(row=>row.Members.Any(m=>m?.Text.Contains("REVIEWED CORRECTION")==true)),
+        "PDF history must reuse approved text instead of reopening OCR review");
+    pdfHistoryReopened.Versions[1].ApprovedPdfSha256=new string('0',64);
+    Check(pdfHistoryReopened.Versions[1].GetApprovedPdfText() is null,
+        "PDF approval for a different source hash must not be reused");
+    Console.WriteLine("PASS PDF HISTORY SNAPSHOTS, REOPEN AND OCR APPROVAL");
     Console.WriteLine("PASS PDF OCR REVIEW APPROVAL, EXPORT AND CANCELLATION");
     var corruptPdf=Path.Combine(dir,"corrupt-input.pdf");
     File.WriteAllText(corruptPdf,"not a PDF");
@@ -2409,7 +2451,7 @@ var unchanged=VersionSelectionPolicy.Toggle(pair.Before,pair.After,3); Check(!un
 Console.WriteLine("PASS VERSION HISTORY BEFORE/AFTER TOGGLE");
 
 // 139. Version-history file import accepts dropped DOCX/TXT paths, preserves order, and ignores duplicates/unsupported files.
-var dropTxt=Path.Combine(dir,"drop-v01.txt"); var dropDocx=Path.Combine(dir,"drop-v02.docx"); var dropPdf=Path.Combine(dir,"drop-ignore.pdf");
+var dropTxt=Path.Combine(dir,"drop-v01.txt"); var dropDocx=Path.Combine(dir,"drop-v02.docx"); var dropUnsupported=Path.Combine(dir,"drop-ignore.bin");
 File.WriteAllText(dropTxt,"v0.1",new UTF8Encoding(false)); Make(dropDocx,P("v0.2")); File.WriteAllText(dropPdf,"not supported",new UTF8Encoding(false));
 var dropProject=new VersionHistoryProjectVm();
 var dropResult=VersionFileImportPolicy.AddPaths(dropProject,new[]{dropTxt,dropDocx,dropTxt,dropPdf,Path.Combine(dir,"missing.docx")});
